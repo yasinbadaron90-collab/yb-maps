@@ -238,7 +238,7 @@ html, body {
 #keypanel.hidden { display: none; }
 
 .traffic-btn {
-  position: fixed; right: 12px; bottom: 148px; z-index: 1100;
+  position: fixed; right: 12px; bottom: 148px; z-index: 1050;  /* under .bar (1100): never covers its buttons */
   width: 48px; height: 48px; border-radius: 50%; border: 2px solid #475569;
   background: rgba(15, 23, 42, 0.94); font-size: 22px; padding: 0; line-height: 1;
   box-shadow: 0 4px 14px rgba(0,0,0,0.35);

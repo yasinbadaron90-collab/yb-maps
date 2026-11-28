@@ -484,8 +484,8 @@
     });
   }
 
-  function nominatim(text, bounded) {
-    var url = NOMINATIM + '?format=jsonv2&limit=10&q=' + encodeURIComponent(text);
+  function nominatim(text, bounded, extra) {
+    var url = NOMINATIM + '?format=jsonv2&limit=10&q=' + encodeURIComponent(text) + (extra || '');
     if (lastLatLng) {
       var b = lastLatLng, d = bounded ? 0.3 : 0.7; // ~30 km box, or soft bias
       url += '&viewbox=' + (b.lng - d) + ',' + (b.lat + d) + ',' + (b.lng + d) + ',' + (b.lat - d);
@@ -496,7 +496,7 @@
 
   // Nearest first. Looks within ~30 km of me, widens if nothing is found.
   function osmSearch(text, onPick, note) {
-    resultsEl.innerHTML = '<div class="msg">Searching…</div>';
+    var alive = newSearch();
     if (note) {
       var nn = document.createElement('div');
       nn.className = 'msg';
@@ -512,6 +512,7 @@
         return nominatim(text, false);
       })
       .then(function (list) {
+        if (!alive()) return;
         if (lastLatLng) {
           list.forEach(function (r) {
             r._dist = distM(lastLatLng.lat, lastLatLng.lng, parseFloat(r.lat), parseFloat(r.lon));
@@ -527,6 +528,7 @@
         }
       })
       .catch(function () {
+        if (!alive()) return;
         resultsEl.innerHTML = '<div class="msg">Search failed. Try again.</div>';
       });
   }
@@ -537,7 +539,7 @@
   function setKey(v) { try { if (v) localStorage.setItem(KEY_NAME, v); else localStorage.removeItem(KEY_NAME); } catch (e) {} }
 
   function tomtom(text, onPick, key, idx) {
-    resultsEl.innerHTML = '<div class="msg">Searching…</div>';
+    var alive = newSearch();
     function call(withRadius) {
       var url = 'https://api.tomtom.com/search/2/search/' + encodeURIComponent(text) +
                 '.json?key=' + encodeURIComponent(key) + '&limit=10&language=en-GB';
@@ -556,6 +558,7 @@
       .then(function (list) { return list.length || !lastLatLng ? list : call(false); })
       .then(function (list) { return osmList.then(function (o) { return { tt: list, osm: o }; }); })
       .then(function (both) {
+        if (!alive()) return;
         var list = both.tt;
         var out = list.map(function (r) {
           var addr = (r.address && r.address.freeformAddress) || '';
@@ -579,16 +582,191 @@
         showResults(out.slice(0, 8), onPick);
       })
       .catch(function (err) {
+        if (!alive()) return;
         var why = err && err.status === 403 || err && err.status === 401 ? 'key not accepted'
                 : err && err.status === 429 ? 'daily limit reached' : 'no connection';
         osmSearch(text, onPick, 'Business search failed (' + why + '). Using free map data.');
       });
   }
 
-  function search(text, onPick, idx) {
+  // ---------- "mosque Kasselsvlei" / "petrol station near Bellville": that kind of place around that area ----------
+  var KINDS = [   // [words typed, what to search for, heading, how a result of this kind is named or categorised]
+    ['mosques?|masjids?|musjids?|masaajid', 'mosque', 'Mosques', 'mosque|masjid|musjid|masaajid|jamaa?t'],
+    ['church(?:es)?', 'church', 'Churches', 'church|kerk|cathedral|chapel'],
+    ['petrol stations?|petrol|filling stations?|fuel|garages?', 'petrol station', 'Petrol stations', 'petrol|filling|fuel|garage|service station'],
+    ['supermarkets?|shops?', 'supermarket', 'Shops', 'supermarket|shop|market'],
+    ['restaurants?|take ?aways?', 'restaurant', 'Restaurants', 'restaurant|take ?away|fast.food'],
+    ['atms?', 'atm', 'ATMs', '\\batm\\b|cash dispenser'],
+    ['hospitals?', 'hospital', 'Hospitals', 'hospital'],
+    ['pharmacy|pharmacies|chemists?', 'pharmacy', 'Pharmacies', 'pharmacy|chemist'],
+    ['police stations?|police', 'police station', 'Police stations', 'police'],
+    ['parking', 'parking', 'Parking', 'parking']
+  ];
+  var ROAD_WORD = /^(street|st|road|rd|avenue|ave|drive|dr|lane|way|close|crescent|square|bend|court|station)$/i;
+  function kindOf(words) {
+    for (var i = 0; i < KINDS.length; i++) if (new RegExp('^(?:' + KINDS[i][0] + ')$', 'i').test(words)) return KINDS[i];
+    return null;
+  }
+  // -> null: ordinary search. {plain}: that kind, nearest to me. {what, label, match, where, loose}: that kind around an area.
+  // loose = no "near"/"in" typed, so the words must turn out to be a real area or road
+  function splitAreaQuery(text) {
+    var t = text.replace(/\s+/g, ' ').trim().replace(/ please$/i, '').replace(/^(the )?(nearest|closest) /i, '');
+    if (kindOf(t)) return null;                          // just "petrol station": nearest to me, as before
+    var m, k = null;
+    // "around me", "in the area", "near town"... = nearest to me, never a place name to look up
+    m = t.match(/^(.+?) (?:near ?by(?: me)?|close ?by(?: me)?|(?:near|close to|around|in) (?:me(?: now)?|us|here|town|my area|the area|this area)|here)$/i);
+    if (m) return { plain: kindOf(m[1]) ? kindOf(m[1])[1] : m[1] };
+    var what, where, loose = false;
+    m = t.match(/^(.+?) (near|close to|around|in) (.+)$/i);
+    if (m && (kindOf(m[1]) || /^(near|close to)$/i.test(m[2]))) {      // "in"/"around" only after a known kind
+      k = kindOf(m[1]); what = k ? k[1] : m[1]; where = m[3];
+    } else {
+      for (var i = 0; i < KINDS.length && !k; i++) {       // "Kasselsvlei mosque" (area first, kind last)
+        var end = t.match(new RegExp('^(.+?) (?:' + KINDS[i][0] + ')$', 'i'));
+        if (end) { k = KINDS[i]; what = k[1]; where = end[1]; loose = true; }
+      }
+      if (!k) return null;
+    }
+    where = where.trim();
+    var words = where.split(' ');
+    if (/^(near|in|close|around|nearest|closest|the)$/i.test(where) || ROAD_WORD.test(where) || kindOf(where) ||
+        (loose && (/^\d/.test(where) || /\b(near|in|close to|around)$/i.test(where) || ROAD_WORD.test(words[0])))) return null;
+    return { what: what, label: k ? k[2] : what, match: k ? k[3] : null, where: where, loose: loose };
+  }
+  function isAreaHit(r) {          // an area or a road, not a shop, building or bus stop
+    var c = r.category || r['class'];
+    return c === 'place' || c === 'boundary' || (c === 'highway' && r.type !== 'bus_stop') || (c === 'landuse' && r.type === 'residential');
+  }
+  function wordsIn(text, name) {
+    name = String(name).toLowerCase();
+    return text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).every(function (w) { return name.indexOf(w) >= 0; });
+  }
+  // where is that area? "home"/"work" = your saved place. Otherwise OpenStreetMap first, then TomTom
+  function findArea(q, key) {
+    var own = q.where.toLowerCase().replace(/^(my )/, '').replace(/^(house)$/, 'home');
+    var saved = getPlaces().filter(function (p) { return p.name.toLowerCase() === own; })[0];
+    if (saved) return Promise.resolve({ lat: saved.lat, lon: saved.lon, name: saved.name });
+    if (/^(my |(home|work|house|me|me now|us|here|town|the area|this area)$)/i.test(q.where)) return Promise.resolve(null);   // never look these up on the world map
+    return nominatim(q.where, false, '&countrycodes=za').catch(function () { return []; }).then(function (l) {
+      if (l.length) {
+        // a suburb or town with exactly that name wins (the top hit for "Bellville" is its train station)
+        var hit = l.filter(function (r) {
+          var c = r.category || r['class'];
+          return (c === 'place' || c === 'boundary') && String(r.display_name).split(',')[0].toLowerCase() === q.where.toLowerCase();
+        })[0] || l[0];
+        if (q.loose && !(isAreaHit(hit) && wordsIn(q.where, hit.display_name))) return null;
+        return { lat: parseFloat(hit.lat), lon: parseFloat(hit.lon), name: shortName(hit) };
+      }
+      if (!key) return null;
+      var url = 'https://api.tomtom.com/search/2/geocode/' + encodeURIComponent(q.where) + '.json?key=' + encodeURIComponent(key) +
+        '&limit=1&countrySet=ZA' + (lastLatLng ? '&lat=' + lastLatLng.lat + '&lon=' + lastLatLng.lng : '');
+      return fetchJson(url, 8000).then(function (d) {
+        var r = d.results && d.results[0];
+        if (!r || (q.loose && !/^(Geography|Street|Cross Street)$/.test(r.type))) return null;
+        return { lat: r.position.lat, lon: r.position.lon, name: (r.address && r.address.freeformAddress) || q.where };
+      });
+    });
+  }
+  function ttItem(r) {
+    var addr = (r.address && r.address.freeformAddress) || '';
+    var name = r.poi && r.poi.name;
+    return { display_name: name ? name + ', ' + addr : addr, lat: r.position.lat, lon: r.position.lon,
+             cat: ((r.poi && r.poi.categories) || []).join(' ') };
+  }
+  function osmItem(r) {
+    return { display_name: r.display_name, lat: parseFloat(r.lat), lon: parseFloat(r.lon), cat: (r.type || '').replace(/_/g, ' ') };
+  }
+  // places of one kind around a point, widening from 5 km to 15 km
+  function around(what, area, key) {
+    if (!key) {
+      var d = 0.08;
+      return fetchJson(NOMINATIM + '?format=jsonv2&limit=20&bounded=1&q=' + encodeURIComponent(what) + '&viewbox=' +
+        (area.lon - d) + ',' + (area.lat + d) + ',' + (area.lon + d) + ',' + (area.lat - d), 8000)
+        .then(function (l) { return l.map(osmItem); });
+    }
+    function call(radius) {
+      return fetchJson('https://api.tomtom.com/search/2/search/' + encodeURIComponent(what) + '.json?key=' + encodeURIComponent(key) +
+        '&limit=20&language=en-GB&idxSet=POI&lat=' + area.lat + '&lon=' + area.lon + '&radius=' + radius, 8000)
+        .then(function (d) { return (d.results || []).map(ttItem); });
+    }
+    return call(5000).then(function (l) { return l.length ? l : call(15000); });
+  }
+  // a place actually called what was typed ("Kasselsvlei Mosque") goes on top: right area words AND right kind
+  function namedMatches(text, q, key) {
+    var req = key
+      ? fetchJson('https://api.tomtom.com/search/2/search/' + encodeURIComponent(text) + '.json?key=' + encodeURIComponent(key) +
+          '&limit=10&language=en-GB&idxSet=POI&countrySet=ZA' + (lastLatLng ? '&lat=' + lastLatLng.lat + '&lon=' + lastLatLng.lng : ''), 8000)
+          .then(function (d) { return (d.results || []).map(ttItem); })
+      : nominatim(text, false, '&countrycodes=za').then(function (l) { return l.map(osmItem); });
+    var kind = new RegExp(q.match || q.what.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    return req.then(function (l) {
+      return l.filter(function (r) {
+        var name = String(r.display_name).split(',')[0];
+        return wordsIn(q.where, name) && kind.test(name + ' ' + r.cat);
+      });
+    }).catch(function () { return []; });
+  }
+  // Only the newest search may write results, and only while its "Searching…" line is still on screen
+  // (typing, ✕, settings, a dropped pin or another list all end it)
+  var searchSeq = 0, pendingMark = null;
+  function endSearch() {            // drop a search in progress and its "Searching…" line
+    searchSeq++;
+    if (pendingMark && pendingMark.parentNode) pendingMark.remove();
+    pendingMark = null;
+  }
+  function newSearch() {
+    var seq = ++searchSeq;
+    resultsEl.innerHTML = '';
+    var mark = document.createElement('div');
+    mark.className = 'msg';
+    mark.textContent = 'Searching…';
+    resultsEl.appendChild(mark);
+    pendingMark = mark;
+    return function () { return seq === searchSeq && mark.parentNode === resultsEl; };
+  }
+  function areaSearch(text, q, onPick, key, idx) {
+    var alive = newSearch();
+    var plain = function () { if (alive()) plainSearch(text, onPick, idx); };
+    var pause = function () { return new Promise(function (ok) { setTimeout(ok, key ? 0 : 1100); }); };  // free server: 1 a second
+    findArea(q, key).then(function (area) {
+      if (!alive()) return;
+      if (!area) {
+        if (/^(my |(home|work|house)$)/i.test(q.where)) return plainSearch(q.what, onPick, idx);   // nothing saved by that name
+        return plain();
+      }
+      var named;
+      return pause().then(function () { return namedMatches(text, q, key); })
+        .then(function (n) { named = n; return pause(); })
+        .then(function () { return around(q.what, area, key).catch(function () { return []; }); })
+        .then(function (near) {
+          if (!alive()) return;
+          near.sort(function (x, y) { return distM(area.lat, area.lon, x.lat, x.lon) - distM(area.lat, area.lon, y.lat, y.lon); });
+          var out = [];
+          named.concat(near).forEach(function (r) {
+            if (out.some(function (o) { return o.display_name.split(',')[0] === r.display_name.split(',')[0] && distM(o.lat, o.lon, r.lat, r.lon) < 80; })) return;
+            if (lastLatLng) r._dist = distM(lastLatLng.lat, lastLatLng.lng, r.lat, r.lon);   // shown: how far from me
+            out.push(r);
+          });
+          if (!out.length) return plain();
+          showResults(out.slice(0, 10), onPick);
+          var head = document.createElement('div');
+          head.className = 'msg';
+          head.textContent = q.label + ' near ' + area.name;
+          resultsEl.insertBefore(head, resultsEl.firstChild);
+        });
+    }).catch(plain);
+  }
+
+  function plainSearch(text, onPick, idx) {
     var key = getKey();
     if (key) return tomtom(text, onPick, key, idx);
     osmSearch(text, onPick);
+  }
+  function search(text, onPick, idx) {
+    var q = splitAreaQuery(text);
+    if (q && q.plain) return plainSearch(q.plain, onPick, idx);
+    if (q) return areaSearch(text, q, onPick, getKey(), idx);
+    plainSearch(text, onPick, idx);
   }
 
   // Tap the sign: moving = one-tap flag for later (no typing while driving); stopped = type the real limit.
@@ -677,7 +855,7 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 43</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 44</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('styletoggle').addEventListener('click', function () { document.getElementById('stylepanel').classList.toggle('hidden'); });
@@ -686,8 +864,7 @@
       if (!v) return;
       try { localStorage.setItem(CARTO_KEY, v); } catch (e) {}
       setBase();
-      resultsEl.innerHTML = '<div class="msg">Saved. Voyager map is on.</div>';
-      setTimeout(function () { if (!resultsEl.querySelector('.settings')) resultsEl.innerHTML = ''; }, 2500);
+      showNote('Saved. Voyager map is on.', 2500);
     });
     var so = document.getElementById('styleoff');
     if (so) so.addEventListener('click', function () { try { localStorage.removeItem(CARTO_KEY); } catch (e) {} setBase(); resultsEl.innerHTML = ''; });
@@ -701,8 +878,7 @@
       if (!v) return;
       setKey(v);
       updateTrafficUi();
-      resultsEl.innerHTML = '<div class="msg">Saved. Business search is on.</div>';
-      setTimeout(function () { if (!resultsEl.querySelector('.settings')) resultsEl.innerHTML = ''; }, 2500);
+      showNote('Saved. Business search is on.', 2500);
     });
     document.getElementById('refresh').addEventListener('click', function () {
       this.textContent = 'Refreshing…';
@@ -720,8 +896,7 @@
     if (off) off.addEventListener('click', function () {
       setKey('');
       updateTrafficUi();
-      resultsEl.innerHTML = '<div class="msg">Removed. Using free map data.</div>';
-      setTimeout(function () { if (!resultsEl.querySelector('.settings')) resultsEl.innerHTML = ''; }, 2500);
+      showNote('Removed. Using free map data.', 2500);
     });
   }
   document.getElementById('cog').addEventListener('click', showSettings);
@@ -783,8 +958,17 @@
     setPlaces(l);
   }
   function placeSaved(name) {
-    resultsEl.innerHTML = '<div class="msg">Saved “' + name.replace(/</g, '&lt;') + '”. Tap “Where to?” to use it.</div>';
-    setTimeout(function () { if (resultsEl.querySelector('.msg') && !resultsEl.querySelector('.res')) resultsEl.innerHTML = ''; }, 3000);
+    showNote('Saved “' + name + '”. Tap “Where to?” to use it.', 3000);
+  }
+
+  // a short message that later removes only itself, never a newer list or search
+  function showNote(text, ms) {
+    resultsEl.innerHTML = '';
+    var note = document.createElement('div');
+    note.className = 'msg';
+    note.textContent = text;
+    resultsEl.appendChild(note);
+    setTimeout(function () { if (note.parentNode) note.parentNode.removeChild(note); }, ms);
   }
 
   // Ask what to call a place, then save it
@@ -948,7 +1132,7 @@
     var s = { row: row, input: row.querySelector('input'), num: row.querySelector('.stopnum'), pt: null, done: false };
     stops.push(s);
     renumberStops();
-    s.input.addEventListener('input', function () { s.pt = null; s.done = false; dropUndo(); });
+    s.input.addEventListener('input', function () { s.pt = null; s.done = false; endSearch(); dropUndo(); });
     s.input.addEventListener('focus', function () { if (!s.input.value.trim()) showStopPlaces(s); });
     s.input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { s.input.blur(); go(); } });
     row.querySelector('.s-save').addEventListener('click', function () {
@@ -1015,9 +1199,9 @@
   }
   hereEl.addEventListener('click', useMyLocation);
   fromEl.addEventListener('focus', function () { if (fromEl.value === MY_LOC) fromEl.select(); });
-  fromEl.addEventListener('input', function () { fromPt = null; dropUndo(); });
+  fromEl.addEventListener('input', function () { fromPt = null; endSearch(); dropUndo(); });
   toEl.addEventListener('focus', showNearbyChips);
-  toEl.addEventListener('input', function () { toPt = null; dropUndo(); });
+  toEl.addEventListener('input', function () { toPt = null; endSearch(); dropUndo(); });
   goEl.addEventListener('click', go);
   [fromEl, toEl].forEach(function (el) {
     el.addEventListener('keydown', function (e) { if (e.key === 'Enter') { el.blur(); go(); } });
@@ -1206,6 +1390,7 @@
   }
 
   var keepTraffic = false;        // set while a new route replaces the old one (no tile flicker)
+  var keepResults = false;        // set while rerouting: leave an open search or panel alone
   function clearRoute() {
     if (routeLine && routeLine._label) map.removeLayer(routeLine._label);
     if (routeLine && routeLine._extra) map.removeLayer(routeLine._extra);
@@ -1217,7 +1402,7 @@
     offSince = 0;
     navReset();
     tripEl.classList.add('hidden');
-    resultsEl.innerHTML = '';
+    if (!keepResults) resultsEl.innerHTML = '';
     if (!keepTraffic) { editingTrip = false; syncBarMode(); updateTrafficUi(); applyRotation(); }
   }
 
@@ -1470,8 +1655,9 @@
   function showRoutes(routes, a, b, mode, savedSec, viaS) {
     routes.sort(function (x, y) { return x.duration - y.duration; });
     keepTraffic = true;
+    keepResults = mode !== 'new';
     clearRoute();
-    keepTraffic = false;
+    keepTraffic = keepResults = false;
     routeViaS = viaS || [];
     if (mode === 'new') {
       leftDest = false; routeStartPt = lastLatLng || a; editingTrip = false;
@@ -1626,6 +1812,7 @@
       opts: routeOpts, sel: routeSel, idx: routeIdx, frac: tripFrac, steps: steps, stepIdx: stepIdx, said: said
     } : null;
     cancelRouting();
+    endSearch();
     setStatus(gpsStatus ? statusEl.textContent : '');
     clearRoute();
     closePin(false);
