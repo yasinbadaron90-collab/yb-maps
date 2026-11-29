@@ -1,5 +1,5 @@
 // Bump CACHE_VERSION on every change to a cached file.
-var CACHE_VERSION = 'yb-maps-v47';
+var CACHE_VERSION = 'yb-maps-v48';
 var SHELL = [
   './',
   'index.html',

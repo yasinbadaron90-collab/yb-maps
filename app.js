@@ -341,6 +341,13 @@
   var OFF_ROUTE_M = 50;
   var OFF_ROUTE_MS = 4000;
   var REROUTE_GAP_MS = 10000;
+  // Faster reroute: act sooner when the GPS direction can be trusted (see fastCheck)
+  var FAST_MIN_SPEED = 4, FAST_ACC_M = 25, FAST_FIX_GAP_MS = 2500, FAST_GAP_MS = 5000, REROUTE_FAIL_MS = 10000;
+  var AGREE_M = 25, AGREE_DEG = 45, NEAR_SEG_M = 50;
+  var AWAY_M = 25, AWAY_DEG = 15, AWAY_FIXES = 3, AWAY_RISE_M = 5;
+  var WRONG_DEG = 135, WRONG_MS = 3000, WRONG_MOVE_M = 25;
+  var KEPT_M = 100;
+  var FAST_DEST_M = 150, TURNED_AGAIN_DEG = 60, TT_REFUSED_MS = 1800000;
 
   var fromEl = document.getElementById('from');
   var toEl = document.getElementById('to');
@@ -377,6 +384,14 @@
   var routeFromGps = true;
   var routeInputs = null;       // {toText, fromText, fromPt} as they were when the route was made
   var offSince = 0, lastReroute = 0, routing = false;
+  var armed = false;            // the fast rules only work once the car has been seen driving this route
+  var agreeN = 0;               // fixes in a row that run along the route
+  var awayRun = null, wrongRun = null, fastSince = 0;   // what the fast rules are counting
+  var prevOff = null;           // metres off the route at the previous trusted fix
+  var lastFixStamp = 0, trustedFix = null;              // trustedFix: {at, heading}, or null
+  var unarmedReroutes = 0;      // automatic reroutes since the car was last seen on a route
+  var keptFrom = null, keptAt = 0;   // metres along the route: where the car started following it, and the last place
+  var rerouteHoldUntil = 0, ttRefusedUntil = 0;
   var pauseFollowUntil = 0;
   var resetZoom = false;
 
@@ -536,7 +551,7 @@
   // ---------- Business search key (TomTom), stored on this phone only ----------
   var KEY_NAME = 'yb-maps-tomtom-key';
   function getKey() { try { return localStorage.getItem(KEY_NAME) || ''; } catch (e) { return ''; } }
-  function setKey(v) { checkFails = 0; checkWaitUntil = 0; try { if (v) localStorage.setItem(KEY_NAME, v); else localStorage.removeItem(KEY_NAME); } catch (e) {} }
+  function setKey(v) { checkFails = 0; checkWaitUntil = 0; ttRefusedUntil = 0; try { if (v) localStorage.setItem(KEY_NAME, v); else localStorage.removeItem(KEY_NAME); } catch (e) {} }
 
   function tomtom(text, onPick, key, idx) {
     var alive = newSearch();
@@ -856,7 +871,7 @@
       '<div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 47</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 48</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('styletoggle').addEventListener('click', function () { document.getElementById('stylepanel').classList.toggle('hidden'); });
@@ -1499,6 +1514,7 @@
     routeOpts = [];
     routePts = null;
     offSince = 0;
+    armed = false; fastReset();
     navReset(arrived === true);
     tripEl.classList.add('hidden');
     if (!keepResults) resultsEl.innerHTML = '';
@@ -1508,14 +1524,21 @@
   var routeCtl = null;
 
   // Ask the route servers in turn (each gets 10 s). Returns the first good route.
-  function fetchOsrm(a, b, signal, via) {
+  function fetchOsrm(a, b, signal, via, hdg) {
     var pts = [a].concat(via || [], [b]);
     var tail = pts.map(function (p) { return p.lng + ',' + p.lat; }).join(';') +
       '?overview=full&geometries=geojson&steps=true';
+    // a reroute says which way the car is going: one entry per point, only the first filled in
+    var dir = hdg == null ? '' : '&bearings=' + hdg + ',60' + new Array(pts.length).join(';');
     var lastErr = 'no answer';
     function tryServer(i) {
       if (i >= OSRM_SERVERS.length) return Promise.reject(new Error(lastErr));
-      return fetchJson(OSRM_SERVERS[i] + tail, 10000, { signal: signal })
+      var ask = function (extra) { return fetchJson(OSRM_SERVERS[i] + tail + extra, 10000, { signal: signal }); };
+      return ask(dir)
+        .catch(function (err) {   // 400: no road in that direction here. Ask the same server once without it
+          if (!dir || err.status !== 400 || signal.aborted) throw err;
+          return ask('');
+        })
         .then(function (data) {
           if (data.code !== 'Ok' || !data.routes || !data.routes.length) {
             throw new Error(data.code || 'no route');
@@ -1607,10 +1630,10 @@
       '/json?key=' + encodeURIComponent(key) +
       '&traffic=true&routeType=fastest&travelMode=car&computeTravelTimeFor=all&sectionType=traffic&instructionsType=text&language=en-GB';
   }
-  function fetchTomTomRoutes(a, b, signal, key, via) {
+  function fetchTomTomRoutes(a, b, signal, key, via, hdg) {
     via = via || [];
     var path = [a].concat(via, [b]).map(function (p) { return p.lat + ',' + p.lng; }).join(':');
-    var url = ttRouteUrl(path, key) + '&maxAlternatives=0';
+    var url = ttRouteUrl(path, key) + '&maxAlternatives=0' + (hdg == null ? '' : '&vehicleHeading=' + hdg);
     return fetchJson(url, 10000, { signal: signal })
       .then(function (d) {
         if (!d.routes || !d.routes.length) throw new Error('no route');
@@ -1619,15 +1642,16 @@
   }
 
   // With a TomTom key: the live-traffic fastest route. Otherwise (or if TomTom fails): free OSRM.
-  function fetchRoutes(a, b, signal, via) {
+  function fetchRoutes(a, b, signal, via, isReroute, hdg) {
     var key = getKey();
-    var free = function () { return fetchOsrm(a, b, signal, via).then(function (r) { return [r]; }); };
-    if (!key) return free();
-    return fetchTomTomRoutes(a, b, signal, key, via).then(function (rs) {
+    var free = function () { return fetchOsrm(a, b, signal, via, hdg).then(function (r) { return [r]; }); };
+    if (!key || (isReroute && Date.now() < ttRefusedUntil)) return free();
+    return fetchTomTomRoutes(a, b, signal, key, via, hdg).then(function (rs) {
       if (!rs.length) throw new Error('no route');
       return rs;
     }).catch(function (err) {
       if (signal.aborted) throw err;
+      noteRefusal(err.status);
       return free();
     });
   }
@@ -1712,6 +1736,7 @@
     }
     routeIdx = 0;
     tripFrac = 1;
+    armed = false; fastReset(); keptFrom = null;
     navStart(rt, noNavUpdate);
     setTripText();
     tripEl.classList.remove('hidden');
@@ -1749,6 +1774,7 @@
       routeInputs = { toText: toEl.value, fromText: fromEl.value, fromPt: fromPt };
       lastSwitchAt = 0;
       checkFails = 0; checkWaitUntil = 0;
+      unarmedReroutes = 0; rerouteHoldUntil = 0;
     }
     routeOpts = routes;
     routeSel = 0;
@@ -1759,8 +1785,8 @@
     }
     routeIdx = 0;
     renderRoutes();
-    applyRoute(switched);
-    if (switched && lastLatLng) {          // the car has moved on while we asked: skip turns already behind it
+    applyRoute(mode !== 'new');
+    if (mode !== 'new' && lastLatLng) {    // the car has moved on while we asked: skip turns already behind it
       updateProgress(lastLatLng.lat, lastLatLng.lng);
       skipTurnsBehind(lastLatLng.lat, lastLatLng.lng);
       if (steps) { navRender(null); navUpdate(lastLatLng.lat, lastLatLng.lng); }
@@ -1801,13 +1827,18 @@
     var ctl = new AbortController();
     routeCtl = ctl;
     if (!isReroute) setStatus('Finding route…');
-    fetchRoutes(a, b, ctl.signal, via)
+    var hdg = isReroute ? headingNow() : null;
+    fetchRoutes(a, b, ctl.signal, via, isReroute, hdg)
       .then(function (routes) {
         if (ctl.signal.aborted) return;
         showRoutes(routes, a, b, isReroute ? 'reroute' : 'new', 0, viaS);
+        // the car has turned again since we asked: this route was made for the old direction
+        var h = headingNow();
+        if (hdg != null && h != null && angDiff(h, hdg) > TURNED_AGAIN_DEG) armed = true;
       })
       .catch(function (err) {
         if (ctl.signal.aborted) return;
+        if (isReroute) rerouteHoldUntil = Date.now() + REROUTE_FAIL_MS;
         flash((isReroute ? 'Reroute failed: ' : 'No route: ') + ((err && err.message) || 'unknown'), true, 7000);
       })
       .then(function () { if (routeCtl === ctl) { routing = false; routeCtl = null; } });
@@ -1874,7 +1905,7 @@
       if (!s) return;
       at = s.seg;
       if (j < stepIdx) continue;
-      if (s.along > car.along - 10) return;
+      if (s.along > car.along - 10 || (steps[j].type === 'stop' && !(steps[j].ref && steps[j].ref.done))) return;   // a stop still to do is only passed by driving
       stepIdx = j + 1; said = {};
     }
   }
@@ -1928,6 +1959,7 @@
   function checkFailed(why, status) {
     checkFails++;
     var refused = status === 403 || status === 429;
+    noteRefusal(status);
     // wait longer after each failure; much longer if TomTom refuses (key or free limit)
     checkWaitUntil = Date.now() + (refused ? 1800000 : Math.min(600000, CHECK_MS * Math.pow(2, checkFails - 1)));
     var text = refused ? 'TomTom refused (key or free limit)' : why;
@@ -1940,7 +1972,7 @@
     if (!movedPt || distM(movedPt.lat, movedPt.lon, lat, lon) > 50) { movedPt = { lat: lat, lon: lon }; movedAt = now; }
     var key = getKey(), rt = routeOpts[routeSel];
     if (!key || !routePts || !toPt || !routeFromGps || !rt || !rt.tsec) return;   // TomTom routes only
-    if (viaList().length || routing || checkCtl || offSince || document.hidden) return;
+    if (viaList().length || routing || checkCtl || offSince || fastSince || document.hidden) return;
     if (now - routeBaseAt < CHECK_MS || now - lastTrafficCheck < CHECK_MS || now < checkWaitUntil) return;
     if (lastSwitchAt && now - lastSwitchAt < SWITCH_COOLDOWN_MS) return;
     if (now - movedAt > PARKED_MS) return;                        // parked
@@ -1966,7 +1998,7 @@
       if (checkCtl !== ctl) return;
       checkCtl = null;
       // too old, or the destination is being changed
-      if (routeGen !== req.gen || toPt !== req.dest || routing || offSince || viaList().length || !lastLatLng) return;
+      if (routeGen !== req.gen || toPt !== req.dest || routing || offSince || fastSince || viaList().length || !lastLatLng) return;
       var res;
       try { res = judgeCheck(d, req, lastLatLng.lat, lastLatLng.lng); }
       catch (e) { res = { bad: 'could not read the answer' }; }
@@ -2102,7 +2134,79 @@
     setTripText();
   }
   var tripTick = 0;
-  function checkRoute(lat, lon) {
+  function noteRefusal(status) {   // TomTom refused (key or free limit): reroutes use the free route for a while
+    if (status === 403 || status === 429) ttRefusedUntil = Date.now() + TT_REFUSED_MS;
+  }
+  function fastReset() { awayRun = null; wrongRun = null; fastSince = 0; prevOff = null; agreeN = 0; }
+  // GPS direction is only trusted when the car is clearly moving and the fix is accurate
+  function trustedHeading(c) {
+    return !!c && typeof c.speed === 'number' && c.speed >= FAST_MIN_SPEED &&
+      typeof c.heading === 'number' && c.heading >= 0 && c.heading <= 360 &&
+      typeof c.accuracy === 'number' && c.accuracy >= 0 && c.accuracy <= FAST_ACC_M;
+  }
+  function headingNow() {
+    return trustedFix && Date.now() - trustedFix.at < FAST_FIX_GAP_MS ? Math.round(trustedFix.heading) % 360 : null;
+  }
+  // Compares the car with the route: metres off it, whether it runs along it, and the smallest angle between the
+  // car's direction and the road pieces within 50 m (or the nearest piece, when none is that close)
+  function routeDirection(lat, lon, hdg) {
+    var kx = 111320 * Math.cos(lat * Math.PI / 180), ky = 110540;
+    var p = { lat: lat, lon: lon }, off = Infinity, offDiff = 180, nearDiff = null, agrees = false;
+    for (var i = 0; i < routePts.length - 1; i++) {
+      var a = routePts[i], b = routePts[i + 1];
+      var dx = (b.lon - a.lon) * kx, dy = (b.lat - a.lat) * ky;
+      if (dx * dx + dy * dy < 0.25) continue;          // too short to have a direction
+      var d = distToSegM(p, a, b);
+      var diff = angDiff(hdg, Math.atan2(dx, dy) * 180 / Math.PI);
+      if (d < off) { off = d; offDiff = diff; }
+      if (d <= NEAR_SEG_M && (nearDiff == null || diff < nearDiff)) nearDiff = diff;
+      if (d <= AGREE_M && diff <= AGREE_DEG) agrees = true;
+    }
+    return { off: off, diff: nearDiff == null ? offDiff : nearDiff, agrees: agrees };
+  }
+  // True when the GPS direction shows the car has left the route: moving steadily away at an angle to it,
+  // or driving the wrong way along it
+  function fastCheck(lat, lon, c, stamp) {
+    if (stamp === lastFixStamp) return false;          // the same fix again
+    if (lastFixStamp && stamp - lastFixStamp > FAST_FIX_GAP_MS) fastReset();
+    lastFixStamp = stamp;
+    if (!trustedHeading(c)) { fastReset(); return false; }
+    var r = routeDirection(lat, lon, c.heading);
+    if (r.off === Infinity) { fastReset(); return false; }
+    agreeN = r.agrees ? agreeN + 1 : 0;
+    if (agreeN >= 2) { armed = true; unarmedReroutes = 0; }
+    var was = prevOff;
+    prevOff = r.off;
+    if (!armed || distM(lat, lon, toPt.lat, toPt.lng) <= FAST_DEST_M) { awayRun = null; wrongRun = null; fastSince = 0; return false; }
+    var before = awayRun ? awayRun.last : was;
+    if (r.off > AWAY_M && r.diff > AWAY_DEG && before != null && r.off > before) {
+      if (!awayRun) awayRun = { n: 0, first: r.off };
+      awayRun.n++;
+      awayRun.last = r.off;
+    } else awayRun = null;
+    if (r.diff > WRONG_DEG) {
+      if (!wrongRun) wrongRun = { at: stamp, lat: lat, lon: lon };
+    } else wrongRun = null;
+    fastSince = awayRun || wrongRun ? (fastSince || stamp) : 0;
+    if (awayRun && awayRun.n >= AWAY_FIXES && awayRun.last - awayRun.first >= AWAY_RISE_M) return true;
+    return !!wrongRun && stamp - wrongRun.at >= WRONG_MS && distM(wrongRun.lat, wrongRun.lon, lat, lon) >= WRONG_MOVE_M;
+  }
+  // 100 m driven forward along the route also ends the longer waits (slow traffic or weak GPS gives no heading)
+  function noteKept(lat, lon) {
+    if (!unarmedReroutes) { keptFrom = null; return; }
+    var car = carOnRoute(lat, lon);
+    if (!car || car.off > AGREE_M) { keptFrom = null; return; }
+    if (keptFrom == null || car.along < keptAt - 15 || car.along > keptAt + 60) keptFrom = car.along;
+    keptAt = car.along;
+    if (car.along - keptFrom >= KEPT_M) { unarmedReroutes = 0; keptFrom = null; }
+  }
+  // Time needed since the last attempt. It grows while new routes never reach the car (car park, unmapped road)
+  function rerouteGap(base) {
+    var n = unarmedReroutes;
+    return Math.max(base, n >= 4 ? 60000 : n === 3 ? 40000 : n === 2 ? 20000 : 0);
+  }
+
+  function checkRoute(lat, lon, coords, stamp) {
     if (!routePts || !toPt) return;
     // reached the next stop?
     var nx = viaList()[0];
@@ -2122,6 +2226,8 @@
     }
     if (!routeFromGps) return; // custom start: no rerouting
     updateProgress(lat, lon);
+    noteKept(lat, lon);
+    var fast = fastCheck(lat, lon, coords, stamp);
     var p = { lat: lat, lon: lon }, min = Infinity;
     for (var i = 0; i < routePts.length - 1; i++) {
       var d = distToSegM(p, routePts[i], routePts[i + 1]);
@@ -2129,15 +2235,19 @@
       if (min < OFF_ROUTE_M) break;
     }
     var now = Date.now();
+    var far = false;                       // the plain rule: well off the route for a while
     if (min > OFF_ROUTE_M) {
       if (!offSince) offSince = now;
-      else if (now - offSince > OFF_ROUTE_MS && now - lastReroute > REROUTE_GAP_MS && !routing) {
-        lastReroute = now;
-        setStatus('Rerouting…');
-        drawRoute(L.latLng(lat, lon), toPt, true);
-      }
-    } else {
-      offSince = 0;
+      else far = now - offSince > OFF_ROUTE_MS;
+    } else { offSince = 0; }
+    if (routing || now < rerouteHoldUntil) return;
+    var since = now - lastReroute;
+    if ((fast && since > rerouteGap(FAST_GAP_MS)) || (far && since > rerouteGap(REROUTE_GAP_MS))) {
+      lastReroute = now;
+      unarmedReroutes++;
+      fastSince = 0; awayRun = null; wrongRun = null;
+      setStatus('Rerouting…');
+      drawRoute(L.latLng(lat, lon), toPt, true);
     }
   }
 
@@ -2409,6 +2519,7 @@
     }
 
     lastLatLng = latlng;
+    trustedFix = trustedHeading(c) ? { at: Date.now(), heading: c.heading } : null;
     applyRotation();
     if (firstFix || Date.now() > pauseFollowUntil) {
       var z = (firstFix || resetZoom) ? (routePts ? 16 : 17) : map.getZoom();
@@ -2422,7 +2533,7 @@
     lookupLimit(c.latitude, c.longitude, moving);
     fetchCams(c.latitude, c.longitude);
     checkCams(c.latitude, c.longitude, c.speed, kmh);
-    checkRoute(c.latitude, c.longitude);
+    checkRoute(c.latitude, c.longitude, c, pos.timestamp);
     trafficRefresh(c.latitude, c.longitude);
     navUpdate(c.latitude, c.longitude);
     placeWarn();
@@ -2433,6 +2544,7 @@
             : err.code === 2 ? 'No GPS signal'
             : 'GPS timeout, retrying…';
     lastKmh = null;
+    trustedFix = null; fastReset();
     gpsStatus = true;
     speedEl.textContent = '--';                // never leave an old speed or limit on screen
     curWay = null; limitPend = undefined; limitPendN = 0; limitGuess = false;
