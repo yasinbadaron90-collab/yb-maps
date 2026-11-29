@@ -141,13 +141,16 @@ html, body {
   bottom: calc(env(safe-area-inset-bottom, 0px) + 144px);
   left: 50%;
   transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 144px);   /* long notes wrap instead of sliding under the round buttons */
+  text-align: center;
   z-index: 1000;
   background: rgba(15, 23, 42, 0.85);
   color: #fff;
   padding: 6px 14px;
-  border-radius: 999px;
+  border-radius: 16px;
   font-size: 13px;
-  white-space: nowrap;
+  white-space: normal;
   transition: opacity 0.3s;
 }
 .status.hidden { opacity: 0; pointer-events: none; display: block !important; }
@@ -244,13 +247,6 @@ html, body {
   box-shadow: 0 4px 14px rgba(0,0,0,0.35);
 }
 .traffic-btn.on { border-color: #22c55e; }
-.route-label { background: none; border: none; }
-.route-label div {
-  display: inline-block; white-space: nowrap; padding: 3px 9px; border-radius: 12px;
-  background: #fff; color: #334155; font: 700 13px/18px system-ui, sans-serif;
-  border: 2px solid #94a3b8; box-shadow: 0 2px 6px rgba(0,0,0,0.3);
-}
-.route-label div.sel { background: #2563eb; color: #fff; border-color: #fff; }
 
 .recenter-btn { bottom: 208px; }
 .compass-btn { bottom: 268px; }
@@ -264,8 +260,8 @@ html, body {
 /* ---- heading-up map: box size/position are set from app.js ---- */
 #map.rot { touch-action: none; transition: transform 0.4s linear; }
 .pin-icon > div { transform-origin: 50% 94%; }
-.cam-icon > div, .stop-icon > div, .route-label > div, .pin-icon > div { transform: rotate(calc(var(--mr, 0) * 1deg)); }
-#map.rot .cam-icon > div, #map.rot .stop-icon > div, #map.rot .route-label > div, #map.rot .pin-icon > div { transition: transform 0.4s linear; }
+.cam-icon > div, .stop-icon > div, .pin-icon > div { transform: rotate(calc(var(--mr, 0) * 1deg)); }
+#map.rot .cam-icon > div, #map.rot .stop-icon > div, #map.rot .pin-icon > div { transition: transform 0.4s linear; }
 
 /* ---- stops (pickups) ---- */
 .stopnum { width: 20px; height: 20px; border-radius: 50%; flex: none; margin: 0 1px; background: #f59e0b; color: #0f172a; font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; border: 2px solid #fff; }
@@ -283,7 +279,7 @@ html, body {
     overflow-y: auto;
   }
   .warn { top: calc(env(safe-area-inset-top, 0px) + 8px); left: calc(min(46vw, 440px) + 16px); right: calc(env(safe-area-inset-right, 0px) + 72px); }
-  .status { left: auto; right: calc(env(safe-area-inset-right, 0px) + 10px); transform: none; bottom: calc(env(safe-area-inset-bottom, 0px) + 144px); }
+  .status { left: auto; right: calc(env(safe-area-inset-right, 0px) + 84px); max-width: 40%; transform: none; bottom: calc(env(safe-area-inset-bottom, 0px) + 144px); }
   .traffic-btn, .recenter-btn { right: calc(env(safe-area-inset-right, 0px) + 12px); }
   .traffic-btn { bottom: 148px; }
   .recenter-btn { bottom: 204px; }

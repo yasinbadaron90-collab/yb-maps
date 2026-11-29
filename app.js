@@ -367,9 +367,9 @@
   var fromPt = null;           // null = use my GPS position
   var toPt = null;
   var routeLine = null, endMarker = null, startMarker = null;
-  var altLayers = L.layerGroup().addTo(map);   // alternative routes + time labels
-  var routeOpts = [], routeSel = 0;            // routes on offer, and which one is blue
-  var routeBaseAt = 0, routeBaseDur = 0, lastTrafficCheck = 0;
+  var routeOpts = [], routeSel = 0;            // only the fastest route is kept (a list of one)
+  var routeBaseAt = 0, lastTrafficCheck = 0;
+  var routeGen = 0;            // goes up when a route is set or cleared: a late traffic answer is then ignored
   var routePts = null;         // [{lat, lon}]
   var routeCum = null;         // metres along the route at each point
   var routeIdx = 0;            // where we are along routePts
@@ -536,7 +536,7 @@
   // ---------- Business search key (TomTom), stored on this phone only ----------
   var KEY_NAME = 'yb-maps-tomtom-key';
   function getKey() { try { return localStorage.getItem(KEY_NAME) || ''; } catch (e) { return ''; } }
-  function setKey(v) { try { if (v) localStorage.setItem(KEY_NAME, v); else localStorage.removeItem(KEY_NAME); } catch (e) {} }
+  function setKey(v) { checkFails = 0; checkWaitUntil = 0; try { if (v) localStorage.setItem(KEY_NAME, v); else localStorage.removeItem(KEY_NAME); } catch (e) {} }
 
   function tomtom(text, onPick, key, idx) {
     var alive = newSearch();
@@ -855,7 +855,8 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 45</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 46</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('styletoggle').addEventListener('click', function () { document.getElementById('stylepanel').classList.toggle('hidden'); });
@@ -1486,11 +1487,11 @@
   var keepTraffic = false;        // set while a new route replaces the old one (no tile flicker)
   var keepResults = false;        // set while rerouting: leave an open search or panel alone
   function clearRoute() {
-    if (routeLine && routeLine._label) map.removeLayer(routeLine._label);
+    routeGen++;
+    cancelCheck();
     if (routeLine && routeLine._extra) map.removeLayer(routeLine._extra);
     [routeLine, endMarker, startMarker].forEach(function (l) { if (l) map.removeLayer(l); });
     routeLine = endMarker = startMarker = null;
-    altLayers.clearLayers();
     routeOpts = [];
     routePts = null;
     offSince = 0;
@@ -1528,7 +1529,7 @@
     return tryServer(0);
   }
 
-  // ---------- TomTom routing: live traffic, fastest route, alternatives ----------
+  // ---------- TomTom routing: live traffic, fastest route ----------
   function mapTT(i) {
     var m = i.maneuver, t = i.instructionType, p = i.point;
     if (p && (t === 'LOCATION_WAYPOINT' || m === 'WAYPOINT_REACHED')) {
@@ -1597,13 +1598,15 @@
     };
   }
 
-  function fetchTomTomRoutes(a, b, signal, alts, key, via) {
+  function ttRouteUrl(path, key) {
+    return 'https://api.tomtom.com/routing/1/calculateRoute/' + path +
+      '/json?key=' + encodeURIComponent(key) +
+      '&traffic=true&routeType=fastest&travelMode=car&computeTravelTimeFor=all&sectionType=traffic&instructionsType=text&language=en-GB';
+  }
+  function fetchTomTomRoutes(a, b, signal, key, via) {
     via = via || [];
     var path = [a].concat(via, [b]).map(function (p) { return p.lat + ',' + p.lng; }).join(':');
-    var url = 'https://api.tomtom.com/routing/1/calculateRoute/' + path +
-      '/json?key=' + encodeURIComponent(key) +
-      '&traffic=true&routeType=fastest&travelMode=car&computeTravelTimeFor=all&sectionType=traffic&instructionsType=text&language=en-GB' +
-      '&maxAlternatives=' + (alts && !via.length ? 2 : 0);
+    var url = ttRouteUrl(path, key) + '&maxAlternatives=0';
     return fetchJson(url, 10000, { signal: signal })
       .then(function (d) {
         if (!d.routes || !d.routes.length) throw new Error('no route');
@@ -1611,12 +1614,12 @@
       });
   }
 
-  // Routes to offer. With a TomTom key: live-traffic fastest + alternatives. Otherwise (or if TomTom fails): free OSRM.
-  function fetchRoutes(a, b, signal, alts, via) {
+  // With a TomTom key: the live-traffic fastest route. Otherwise (or if TomTom fails): free OSRM.
+  function fetchRoutes(a, b, signal, via) {
     var key = getKey();
     var free = function () { return fetchOsrm(a, b, signal, via).then(function (r) { return [r]; }); };
     if (!key) return free();
-    return fetchTomTomRoutes(a, b, signal, alts, key, via).then(function (rs) {
+    return fetchTomTomRoutes(a, b, signal, key, via).then(function (rs) {
       if (!rs.length) throw new Error('no route');
       return rs;
     }).catch(function (err) {
@@ -1648,10 +1651,6 @@
   }
   window.addEventListener('resize', placeWarn);
 
-  function routeTag(rt) {
-    return fmtDur(rt.duration) + (rt.delay >= 60 ? ' · +' + Math.round(rt.delay / 60) : '');
-  }
-
   function drawTrafficParts(group, latlngs, tsec, from) {
     tsec.forEach(function (x) {
       if (x.e <= from) return;
@@ -1670,14 +1669,11 @@
     if (ln._extra) { ln._extra.clearLayers(); drawTrafficParts(ln._extra, ln._ll, ln._tsec, routeIdx); }
     lastTrimIdx = routeIdx;
   }
-  function addRouteLine(i, sel) {
-    var rt = routeOpts[i];
+  function addRouteLine(rt) {
     var latlngs = rt.geometry.coordinates.map(function (c) { return [c[1], c[0]]; });
-    // with live traffic: the chosen route is green where it flows, yellow/orange/red where it is slow
-    var live = sel && trafficOn && !!rt.tsec;
-    var line = L.polyline(latlngs, {
-      color: sel ? (live ? '#16a34a' : '#2563eb') : '#94a3b8', weight: sel ? 7 : 6, opacity: sel ? 0.95 : 0.85
-    });
+    // with live traffic: the route is green where it flows, yellow/orange/red where it is slow
+    var live = trafficOn && !!rt.tsec;
+    var line = L.polyline(latlngs, { color: live ? '#16a34a' : '#2563eb', weight: 7, opacity: 0.95, interactive: false });
     line._ll = latlngs;
     line._tsec = rt.tsec || [];
     if (live && rt.tsec.length) {
@@ -1685,35 +1681,18 @@
       drawTrafficParts(extra, latlngs, rt.tsec, 0);
       line._extra = extra;
     }
-    if (routeOpts.length > 1) {
-      var mid = latlngs[Math.floor(latlngs.length / 2)];
-      var label = L.marker(mid, {
-        icon: L.divIcon({
-          className: 'route-label',
-          html: '<div class="' + (sel ? 'sel' : '') + '">' + routeTag(rt) + '</div>',
-          iconSize: [80, 26], iconAnchor: [40, 13]
-        }),
-        keyboard: false
-      });
-      label.on('click', function () { selectRoute(i); });
-      if (sel) label.addTo(map); else label.addTo(altLayers);
-      line._label = label;
-    }
-    if (sel) { line.addTo(map); if (line._extra) line._extra.addTo(map); }
-    else { line.addTo(altLayers); line.on('click', function () { selectRoute(i); }); }
+    line.addTo(map);
+    if (line._extra) line._extra.addTo(map);
     return line;
   }
 
   function renderRoutes() {
-    altLayers.clearLayers();
     if (routeLine) {
-      if (routeLine._label) map.removeLayer(routeLine._label);
       if (routeLine._extra) map.removeLayer(routeLine._extra);
       map.removeLayer(routeLine);
       routeLine = null;
     }
-    routeOpts.forEach(function (rt, i) { if (i !== routeSel) addRouteLine(i, false); });
-    routeLine = addRouteLine(routeSel, true);
+    routeLine = addRouteLine(routeOpts[routeSel]);
     lastTrimIdx = 0;
     if (routeIdx > 0) trimRouteLine();
     updateTrafficUi();
@@ -1734,20 +1713,28 @@
     tripEl.classList.remove('hidden');
     syncBarMode();
     routeBaseAt = Date.now();
-    routeBaseDur = rt.duration;
+    routeGen++;
   }
 
-  function selectRoute(i) {
-    if (i === routeSel || !routeOpts[i]) return;
-    routeSel = i;
-    routeIdx = 0;
-    renderRoutes();
-    applyRoute();
+  function spokenDur(sec) {
+    var m = Math.max(1, Math.round(sec / 60)), h = Math.floor(m / 60), r = m % 60;
+    var mins = function (n) { return n + (n === 1 ? ' minute' : ' minutes'); };
+    if (!h) return mins(m);
+    return h + (h === 1 ? ' hour' : ' hours') + (r ? ' ' + mins(r) : '');
+  }
+  // Says that a route was set. "Live traffic" only for a TomTom route (it alone has traffic stretches)
+  function announceRoute(rt) {
+    var words = 'Route set, about ' + spokenDur(rt.duration) + (rt.tsec ? ' with live traffic' : '. No live traffic');
+    flash(words + (routeViaS.length ? '. With stops: no automatic quicker route' : ''), false, 6000);
+    speak(function () { return routeOpts[0] === rt ? words : null; });   // skipped if the route is gone
   }
 
-  // mode: 'new' (fit map), 'reroute', 'faster' (traffic found a quicker way)
+  // mode: 'new' (fit map), 'reroute', 'faster' (quicker way), 'blocked' (road closed on the route)
   function showRoutes(routes, a, b, mode, savedSec, viaS) {
     routes.sort(function (x, y) { return x.duration - y.duration; });
+    routes = routes.slice(0, 1);          // only the fastest is shown
+    var switched = mode === 'faster' || mode === 'blocked';
+    var hadLive = !!(routeOpts[0] && routeOpts[0].tsec);
     keepTraffic = true;
     keepResults = mode !== 'new';
     clearRoute();
@@ -1756,6 +1743,8 @@
     if (mode === 'new') {
       leftDest = false; routeStartPt = lastLatLng || a; editingTrip = false;
       routeInputs = { toText: toEl.value, fromText: fromEl.value, fromPt: fromPt };
+      lastSwitchAt = 0;
+      checkFails = 0; checkWaitUntil = 0;
     }
     routeOpts = routes;
     routeSel = 0;
@@ -1766,20 +1755,28 @@
     }
     routeIdx = 0;
     renderRoutes();
-    applyRoute();
+    applyRoute(switched);
+    if (switched && lastLatLng) {          // the car has moved on while we asked: skip turns already behind it
+      updateProgress(lastLatLng.lat, lastLatLng.lng);
+      skipTurnsBehind(lastLatLng.lat, lastLatLng.lng);
+      if (steps) { navRender(null); navUpdate(lastLatLng.lat, lastLatLng.lng); }
+    }
     if (mode === 'new') {
       previewUntil = Date.now() + 8000;      // overview is north-up; turning starts when it ends
       applyRotation();
       var bnds = routeLine.getBounds();
-      altLayers.eachLayer(function (l) { if (l.getBounds) bnds.extend(l.getBounds()); });
       map.fitBounds(bnds, { padding: [40, 40] });
       pauseFollowUntil = Date.now() + 8000;
       resetZoom = true;
-      setStatus('');
-    } else if (mode === 'faster') {
-      var mins = Math.max(1, Math.round(savedSec / 60));
-      flash('Faster route found · saves ' + mins + ' min', false, 6000);
-      speak('Faster route found, saving ' + mins + (mins === 1 ? ' minute' : ' minutes'), 'route');
+      announceRoute(routeOpts[0]);
+    } else if (switched) {
+      var words = mode === 'blocked' ? 'Road blocked on your route. New route'
+                : 'Quicker route found, about ' + spokenDur(savedSec) + ' quicker';
+      flash(words, false, 15000);
+      speak(words, 'route');
+    } else if (hadLive && !routeOpts[0].tsec) {
+      flash('Rerouted. No live traffic', false, 8000);
+      speak('Rerouted. No live traffic');
     } else {
       flash('Rerouted', false, 2000);
     }
@@ -1800,7 +1797,7 @@
     var ctl = new AbortController();
     routeCtl = ctl;
     if (!isReroute) setStatus('Finding route…');
-    fetchRoutes(a, b, ctl.signal, !isReroute, via)
+    fetchRoutes(a, b, ctl.signal, via)
       .then(function (routes) {
         if (ctl.signal.aborted) return;
         showRoutes(routes, a, b, isReroute ? 'reroute' : 'new', 0, viaS);
@@ -1812,24 +1809,174 @@
       .then(function () { if (routeCtl === ctl) { routing = false; routeCtl = null; } });
   }
 
-  // Every 5 min on a TomTom route: if live traffic now has a clearly quicker way, switch to it
+  // ---------- Quicker route while driving (TomTom routes only) ----------
+  // About every minute TomTom is sent the road still to drive. It answers with that road priced with the
+  // traffic now, plus a second route only if it has a better one. In any doubt the current route stays.
+  var CHECK_MS = 60000, SWITCH_COOLDOWN_MS = 240000, SAVE_MIN_S = 120, TURN_CLEAR_M = 400, PARKED_MS = 600000;
+  var checkCtl = null, checkFails = 0, checkWaitUntil = 0, lastSwitchAt = 0, movedPt = null, movedAt = 0;
+  var lastCheck = null;                  // {at, text} shown in Settings
+
+  function cancelCheck() {
+    if (checkCtl) checkCtl.abort();
+    checkCtl = null;
+  }
+  function noteCheck(text) { lastCheck = { at: Date.now(), text: text }; }
+  function trafficCheckText() {
+    var rt = routeOpts[routeSel], off = '';
+    if (!getKey()) off = 'Off without a TomTom key. ';
+    else if (rt && !rt.tsec) off = 'Off for this route (no live traffic). ';
+    else if (rt && viaList().length) off = 'Off while there are stops. ';
+    else if (rt && !routeFromGps) off = 'Off when From is not your location. ';
+    else if (rt && Date.now() < checkWaitUntil) off = 'Waiting after a failure. ';
+    else if (rt && lastSwitchAt && Date.now() - lastSwitchAt < SWITCH_COOLDOWN_MS) off = 'Waiting after a switch. ';
+    var last = lastCheck ? new Date(lastCheck.at).toTimeString().slice(0, 5) + ', ' + lastCheck.text : 'none yet';
+    return 'Quicker route check: ' + off + 'Last check: ' + last;
+  }
+
+  // Closest point on a line. Looks from segment `from`; with `ahead`, stops that many metres on
+  // (so a road driven twice is not matched on the way back). Gives metres off the line and metres along it.
+  function projectOn(pts, cum, lat, lon, from, ahead) {
+    var best = null, k = Math.cos(lat * Math.PI / 180);
+    for (var i = Math.max(0, from); i < pts.length - 1; i++) {
+      var a = pts[i], b = pts[i + 1];
+      var bx = (b.lon - a.lon) * k, by = b.lat - a.lat, len2 = bx * bx + by * by;
+      var t = len2 ? Math.max(0, Math.min(1, ((lon - a.lon) * k * bx + (lat - a.lat) * by) / len2)) : 0;
+      var q = { lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t };
+      var off = distM(lat, lon, q.lat, q.lon);
+      if (!best || off < best.off) best = { off: off, pt: q, seg: i, along: cum[i] + (cum[i + 1] - cum[i]) * t };
+      if (ahead && best.off < 60 && cum[i] - cum[best.seg] > ahead) break;
+    }
+    return best;
+  }
+  function lineOf(coords) {
+    var pts = coords.map(function (c) { return { lat: c[1], lon: c[0] }; }), cum = [0];
+    for (var i = 1; i < pts.length; i++) cum.push(cum[i - 1] + distM(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon));
+    return { pts: pts, cum: cum };
+  }
+  function carOnRoute(lat, lon) { return projectOn(routePts, routeCum, lat, lon, routeIdx - 2, 300); }
+  // how far ahead (or closer) a change must be for the driver to have time: 400 m, or 20 s at this speed
+  function clearM() { return Math.max(TURN_CLEAR_M, (lastKmh || 0) / 3.6 * 20); }
+  function nearTurn(lat, lon) {
+    if (!steps || !steps[stepIdx]) return false;
+    return distM(lat, lon, steps[stepIdx].lat, steps[stepIdx].lon) < clearM();
+  }
+  // after a switch: move past turns that are already behind the car on the new route
+  function skipTurnsBehind(lat, lon) {
+    if (!steps || !routePts) return;
+    var car = projectOn(routePts, routeCum, lat, lon, 0, 300), at = 0;
+    if (!car || car.off > 80) return;
+    for (var j = 1; j < steps.length - 1; j++) {
+      var s = projectOn(routePts, routeCum, steps[j].lat, steps[j].lon, at, 300);
+      if (!s) return;
+      at = s.seg;
+      if (j < stepIdx) continue;
+      if (s.along > car.along - 10) return;
+      stepIdx = j + 1; said = {};
+    }
+  }
+
+  // Is TomTom's answer safe to act on? `req` = what was true when we asked. Returns
+  // {bad: why} (do not trust it), {keep: why} (stay on this route) or {alt, mode, saved}.
+  function judgeCheck(d, req, lat, lon) {
+    var raw = d && d.routes;
+    if (!raw || !raw.length || !raw[0].summary) return { bad: 'empty answer' };
+    var ref = fromTomTom(raw[0]);
+    if (raw[0].summary.deviationDistance != null) return { bad: 'current road missing from answer' };
+    if (!(ref.duration > 0) || !(Math.abs(ref.distance - req.left) <= Math.max(300, req.left * 0.03))) {
+      return { bad: 'current road does not match' };
+    }
+    var rc = ref.geometry.coordinates;
+    if (rc.length < 2) return { bad: 'current road does not match' };
+    var every = Math.max(1, Math.floor(rc.length / 25));
+    for (var i = 0; i < rc.length; i += every) {
+      var p = projectOn(req.pts, req.cum, rc[i][1], rc[i][0], 0);
+      if (!p || p.off > 60) return { bad: 'current road does not match' };
+    }
+    if (raw.length < 2) return { keep: 'no quicker way' };
+    var sm = raw[1].summary || {}, why = sm.planningReason;
+    if (why !== 'Better_Proposal' && why !== 'Blockage') return { keep: 'no quicker way' };
+    var alt = fromTomTom(raw[1]), ac = alt.geometry.coordinates;
+    var guide = raw[1].guidance && raw[1].guidance.instructions;
+    if (!guide || guide.length < 2 || ac.length < 2 || !(alt.duration > 0)) return { bad: 'new route has no directions' };
+    if (!(sm.deviationDistance > 0) || sm.deviationDistance > sm.lengthInMeters - 50) return { bad: 'new route is not different' };
+    var end = ac[ac.length - 1], roadEnd = req.pts[req.pts.length - 1];     // the To pin can be far from any road
+    if (distM(end[1], end[0], roadEnd.lat, roadEnd.lon) > 300) return { bad: 'new route ends elsewhere' };
+    var closed = function (r) {
+      return (r.sections || []).some(function (x) { return x.sectionType === 'TRAFFIC' && x.simpleCategory === 'ROAD_CLOSURE'; });
+    };
+    var saved = ref.duration - alt.duration;       // TomTom leaves closures out of the current road's time
+    var blocked = closed(raw[0]) && !closed(raw[1]);   // TomTom may name either reason when both apply
+    if (!blocked) {
+      if (why === 'Blockage') return { bad: 'road block not confirmed' };
+      if (closed(raw[1])) return { keep: 'new route has a closed road' };
+      if (saved < SAVE_MIN_S) return { keep: 'no way 2 min quicker' };
+    }
+
+    var car = carOnRoute(lat, lon);
+    if (!car || car.off > OFF_ROUTE_M) return { keep: 'held: car is off the route' };
+    var forkIn = sm.deviationDistance - (car.along - req.along);
+    var line = lineOf(ac), onNew = projectOn(line.pts, line.cum, lat, lon, 0, 300);
+    if (forkIn < clearM() || !onNew || onNew.off > 60) return { keep: 'held: too late to turn off' };
+    if (nearTurn(lat, lon)) return { keep: 'held: close to a turn' };
+    return { alt: alt, mode: blocked ? 'blocked' : 'faster', saved: saved };
+  }
+
+  function checkFailed(why, status) {
+    checkFails++;
+    var refused = status === 403 || status === 429;
+    // wait longer after each failure; much longer if TomTom refuses (key or free limit)
+    checkWaitUntil = Date.now() + (refused ? 1800000 : Math.min(600000, CHECK_MS * Math.pow(2, checkFails - 1)));
+    var text = refused ? 'TomTom refused (key or free limit)' : why;
+    noteCheck('failed: ' + text);
+    if ((refused || checkFails % 3 === 0) && !gpsStatus) flash('Quicker route check is failing: ' + text, true, 8000);
+  }
+
   function trafficRefresh(lat, lon) {
-    var key = getKey();
     var now = Date.now();
-    if (!key || !routePts || !toPt || !routeFromGps || routing) return;
-    if (now - routeBaseAt < 300000 || now - lastTrafficCheck < 300000) return;
+    if (!movedPt || distM(movedPt.lat, movedPt.lon, lat, lon) > 50) { movedPt = { lat: lat, lon: lon }; movedAt = now; }
+    var key = getKey(), rt = routeOpts[routeSel];
+    if (!key || !routePts || !toPt || !routeFromGps || !rt || !rt.tsec) return;   // TomTom routes only
+    if (viaList().length || routing || checkCtl || offSince || document.hidden) return;
+    if (now - routeBaseAt < CHECK_MS || now - lastTrafficCheck < CHECK_MS || now < checkWaitUntil) return;
+    if (lastSwitchAt && now - lastSwitchAt < SWITCH_COOLDOWN_MS) return;
+    if (now - movedAt > PARKED_MS) return;                        // parked
+    if (rt.duration * tripFrac < 180) return;                     // nearly there
+    var car = carOnRoute(lat, lon);
+    if (!car || car.off > OFF_ROUTE_M) return;
     lastTrafficCheck = now;
-    var ctl = new AbortController();
-    var here = L.latLng(lat, lon), dest = toPt;
-    var viaNowS = viaList();
-    var viaNow = viaNowS.map(function (s) { return s.pt; });
-    fetchTomTomRoutes(here, dest, ctl.signal, false, key, viaNow).then(function (rs) {
-      if (!routePts || toPt !== dest || routing || !rs.length) return;
-      if (viaList().length !== viaNowS.length) return;      // a stop was reached or removed while we asked
-      var left = routeBaseDur * tripFrac;                   // share of the route still to drive, not time on the clock
-      var saved = left - rs[0].duration;
-      if (saved >= 120) showRoutes(rs, here, dest, 'faster', saved, viaNowS);
-    }).catch(function () {});
+    if (navigator.onLine === false) { checkFailed('no internet'); return; }
+    var req = {
+      gen: routeGen, dest: toPt, along: car.along, left: routeCum[routeCum.length - 1] - car.along,
+      pts: [car.pt].concat(routePts.slice(car.seg + 1)), cum: null
+    };
+    req.cum = lineOf(req.pts.map(function (p) { return [p.lon, p.lat]; })).cum;
+    var send = routePts.slice(Math.max(0, car.seg - 1));          // starts a little behind the car
+    var url = ttRouteUrl(car.pt.lat + ',' + car.pt.lon + ':' + toPt.lat + ',' + toPt.lng, key) +
+      '&maxAlternatives=1&alternativeType=betterRoute&reconstructionMode=update&minDeviationTime=60' +
+      '&minDeviationDistance=' + Math.round(Math.max(800, (lastKmh || 0) / 3.6 * 40));
+    var ctl = checkCtl = new AbortController();
+    fetchJson(url, 10000, {
+      method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ supportingPoints: send.map(function (p) { return { latitude: p.lat, longitude: p.lon }; }) })
+    }).then(function (d) {
+      if (checkCtl !== ctl) return;
+      checkCtl = null;
+      // too old, or the destination is being changed
+      if (routeGen !== req.gen || toPt !== req.dest || routing || offSince || viaList().length || !lastLatLng) return;
+      var res;
+      try { res = judgeCheck(d, req, lastLatLng.lat, lastLatLng.lng); }
+      catch (e) { res = { bad: 'could not read the answer' }; }
+      if (res.bad) { checkFailed(res.bad); return; }
+      checkFails = 0; checkWaitUntil = 0;
+      if (res.keep) { noteCheck(res.keep); return; }
+      noteCheck(res.mode === 'blocked' ? 'switched: road blocked' : 'switched to a quicker route');
+      lastSwitchAt = Date.now();
+      showRoutes([res.alt], lastLatLng, req.dest, res.mode, res.saved, []);
+    }).catch(function (err) {
+      if (checkCtl !== ctl) return;           // cancelled because the route changed
+      checkCtl = null;
+      checkFailed(err && err.name === 'AbortError' ? 'timed out' : (err && err.message) || 'no answer', err && err.status);
+    });
   }
 
   // After Undo: move past any turns driven while the route was cleared (stops are never skipped)
