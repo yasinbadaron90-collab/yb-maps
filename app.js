@@ -856,7 +856,7 @@
       '<div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 46</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 47</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('styletoggle').addEventListener('click', function () { document.getElementById('stylepanel').classList.toggle('hidden'); });
@@ -1230,9 +1230,9 @@
   // interrupts anything, and an interrupted camera warning or other message is said again afterwards.
   // A newer turn also interrupts an older turn or "faster route". `text` may be a function, asked when
   // it is its turn to be spoken (null = no longer true, skip it).
-  var SAY_RANK = { now: 4, turn: 3, cam: 2, info: 1, route: 0 };
+  var SAY_RANK = { now: 4, turn: 3, dest: 3, cam: 2, info: 1, route: 0 };
   // longest wait. A camera warning has none: its function checks the camera is still ahead
-  var SAY_WAIT_MS = { now: 10000, turn: 10000, cam: Infinity, info: 15000, route: 15000 };
+  var SAY_WAIT_MS = { now: 10000, turn: 10000, dest: 10000, cam: Infinity, info: 15000, route: 15000 };
   var sayQueue = [], sayNow = null;
   function speak(text, kind) {
     if (muted || !('speechSynthesis' in window)) return;
@@ -1245,7 +1245,7 @@
     if (sayNow) {
       var old = sayNow.kind;
       if (Date.now() >= sayNow.deadline) sayDrop();
-      else if (isTurn && (old === 'turn' || old === 'now' || old === 'route')) sayDrop();
+      else if (isTurn && (old === 'turn' || old === 'now' || old === 'dest' || old === 'route')) sayDrop();
       else if (kind === 'now') {                     // say the interrupted one again afterwards
         sayQueue.push({ kind: old, text: sayNow.text, at: Date.now() });
         sayDrop();
@@ -1314,7 +1314,7 @@
     }
   }
   function sayAgain() {   // a turn still playing or waiting is about to be dropped: let it be said again (Undo, unmute)
-    var cut = (sayNow ? [sayNow] : []).concat(sayQueue).some(function (m) { return m.kind === 'now' || m.kind === 'turn'; });
+    var cut = (sayNow ? [sayNow] : []).concat(sayQueue).some(function (m) { return m.kind === 'now' || m.kind === 'turn' || m.kind === 'dest'; });
     if (cut) { delete said.near; delete said.far; }
   }
   function unlockSpeech() {   // phones only allow speech after a tap
@@ -1360,7 +1360,7 @@
   function stepPhrase(st) {
     var onto = st.name ? ' onto ' + st.name : '';
     var w = turnWord(st.modifier);
-    if (st.type === 'arrive') return 'You have arrived';
+    if (st.type === 'arrive') return 'Your destination';
     if (st.type === 'stop') return 'Stop at ' + (st.name || 'your stop');
     if (st.type === 'roundabout' || st.type === 'rotary') {
       return 'Take the ' + (st.exit ? ordinal(st.exit) + ' exit' : 'exit') + ' at the roundabout' + onto;
@@ -1419,11 +1419,15 @@
     navRender(null);
     if (lastLatLng && !noUpdate) navUpdate(lastLatLng.lat, lastLatLng.lng);
   }
-  function navReset() {
+  function navReset(arrived) {
     steps = null;
     navEl.classList.add('hidden'); document.getElementById('nav-then').classList.add('hidden');
+    if (arrived) {          // on arrival the message playing is left to finish; waiting route news is now old
+      sayQueue = sayQueue.filter(function (m) { return m.kind !== 'route'; });
+      return;
+    }
     sayAgain();
-    hush(['now', 'turn', 'route']);   // a camera warning or "stop reached" carries on
+    hush(['now', 'turn', 'dest', 'route']);   // a camera warning or "stop reached" carries on
   }
   function navRender(d) {
     var st = steps[stepIdx];
@@ -1481,12 +1485,12 @@
       var d = distM(lastLatLng.lat, lastLatLng.lng, st.lat, st.lon);
       if (d < 100) return null;                              // too close now: the "now" message covers it
       return 'In ' + spokenDist(d) + ', ' + phrase.charAt(0).toLowerCase() + phrase.slice(1);
-    }, when === 'near' ? 'now' : 'turn');
+    }, when === 'near' ? 'now' : when === 'ahead' ? 'dest' : 'turn');   // 'dest' waits: it never cuts a turn
   }
 
   var keepTraffic = false;        // set while a new route replaces the old one (no tile flicker)
   var keepResults = false;        // set while rerouting: leave an open search or panel alone
-  function clearRoute() {
+  function clearRoute(arrived) {
     routeGen++;
     cancelCheck();
     if (routeLine && routeLine._extra) map.removeLayer(routeLine._extra);
@@ -1495,7 +1499,7 @@
     routeOpts = [];
     routePts = null;
     offSince = 0;
-    navReset();
+    navReset(arrived === true);
     tripEl.classList.add('hidden');
     if (!keepResults) resultsEl.innerHTML = '';
     if (!keepTraffic) { editingTrip = false; syncBarMode(); updateTrafficUi(); applyRotation(); }
@@ -1776,7 +1780,7 @@
       speak(words, 'route');
     } else if (hadLive && !routeOpts[0].tsec) {
       flash('Rerouted. No live traffic', false, 8000);
-      speak('Rerouted. No live traffic');
+      speak(function () { return routeOpts.length ? 'Rerouted. No live traffic' : null; });   // not after the route is gone
     } else {
       flash('Rerouted', false, 2000);
     }
@@ -2110,7 +2114,8 @@
       setStatus('You have arrived');
       setTimeout(function () { setStatus(''); }, 4000);
       var wasNav = !!steps;
-      clearRoute();
+      cancelRouting();   // a reroute still loading must not bring the route back
+      clearRoute(true);
       resetStops();
       if (wasNav) speak('You have arrived');
       return;
