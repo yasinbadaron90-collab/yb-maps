@@ -871,7 +871,7 @@
       '<div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 48</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 49</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('styletoggle').addEventListener('click', function () { document.getElementById('stylepanel').classList.toggle('hidden'); });
@@ -901,10 +901,10 @@
       var done = function () { location.reload(); };
       var clear = function () {
         if (!window.caches) return Promise.resolve();
-        return caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); });
+        return caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k.indexOf('yb-maps-') === 0; }).map(function (k) { return caches.delete(k); })); });
       };
       var unreg = (navigator.serviceWorker && navigator.serviceWorker.getRegistrations)
-        ? navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); })
+        ? navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.filter(function (r) { return r.scope === new URL('./', location.href).href; }).map(function (r) { return r.unregister(); })); })
         : Promise.resolve();
       unreg.then(clear).then(done, done);
     });

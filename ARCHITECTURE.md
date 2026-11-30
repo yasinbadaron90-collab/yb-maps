@@ -70,6 +70,10 @@ Every one of these sees the phone's position when it is used. Public servers hav
 
 A new key goes in this table the same day it is added.
 
+## Shared web address (v49)
+
+YB Maps and the YB Dashboard are both on the same github.io origin, so the browser lets either one see the other's service workers and caches. "Refresh app" and `sw.js` must only remove the YB Maps registration (own scope) and caches starting `yb-maps-`. Removing the dashboard's registration kills its prayer alerts.
+
 ## Rules
 
 - Separate repo `yb-maps`, public. Commit straight to `main`. No other branches, no pull requests. Do not ask before committing; report what changed.
