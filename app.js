@@ -868,6 +868,65 @@
     });
   }
 
+  // Moving settings between two copies of the app (browser app to Android app): they cannot read each other's storage,
+  // so the settings go out as text and come back in. Only 'yb-maps-' keys with text values; the camera list is a cache.
+  function exportSettings() {
+    var o = {};
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf('yb-maps-') === 0 && k !== CAM_KEY) o[k] = localStorage.getItem(k);
+      }
+    } catch (e) {}
+    return JSON.stringify({ ybmaps: 1, data: o });
+  }
+  var IMPORT_RULES = (function () {
+    function prims(o) { var c = {}; Object.keys(o).forEach(function (k) { var v = o[k]; if (typeof v === 'string' ? v.length <= 200 : (typeof v === 'number' ? isFinite(v) : (typeof v === 'boolean' || v === null))) c[k] = v; }); return c; }
+    function num(v) { return typeof v === 'number' && isFinite(v); }
+    function parse(v) { try { return JSON.parse(v); } catch (e) { return null; } }
+    function key(v) { return typeof v === 'string' && /^[A-Za-z0-9_.\-]{8,200}$/.test(v) ? v : null; }
+    function flag(v) { return v === '0' || v === '1' ? v : null; }
+    var r = {};
+    r['yb-maps-tomtom-key'] = key; r['yb-maps-carto-key'] = key;
+    r['yb-maps-muted'] = flag; r['yb-maps-traffic'] = flag; r['yb-maps-headup'] = flag;
+    r['yb-maps-limits'] = function (v) {          // {wayId: km/h}
+      var o = parse(v), c = {};
+      if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+      Object.keys(o).forEach(function (k) { if (/^\d+$/.test(k) && num(o[k])) c[k] = o[k]; });
+      return JSON.stringify(c);
+    };
+    r['yb-maps-flags'] = function (v) {           // [{way, name, lat, lon, t}]
+      var a = parse(v);
+      if (!Array.isArray(a)) return null;
+      return JSON.stringify(a.filter(function (f) { return f && typeof f === 'object' && num(f.way) && typeof f.name === 'string'; }).map(prims));
+    };
+    r['yb-maps-places'] = function (v) {          // [{name, lat, lon, ...}]
+      var a = parse(v);
+      if (!Array.isArray(a)) return null;
+      return JSON.stringify(a.filter(function (p) { return p && typeof p === 'object' && typeof p.name === 'string' && p.name && num(p.lat) && num(p.lon); }).map(prims));
+    };
+    return r;
+  })();
+  function importSettings(text) {       // returns {ok, skipped}, or null if the text is not our settings. Every value is checked: a pasted text must not break the app
+    var obj;
+    try { obj = JSON.parse(String(text || '').trim()); } catch (e) { return null; }
+    if (!obj || obj.ybmaps !== 1 || !obj.data || typeof obj.data !== 'object' || Array.isArray(obj.data)) return null;
+    var ok = 0, skipped = 0, clean = {};
+    Object.keys(obj.data).forEach(function (k) {
+      var rule = Object.prototype.hasOwnProperty.call(IMPORT_RULES, k) ? IMPORT_RULES[k] : null;
+      var v = rule && typeof obj.data[k] === 'string' && obj.data[k].length <= 500000 ? rule(obj.data[k]) : null;
+      if (v == null) skipped++; else clean[k] = v;
+    });
+    var done = [];
+    try {
+      Object.keys(clean).forEach(function (k) { done.push([k, localStorage.getItem(k)]); localStorage.setItem(k, clean[k]); ok++; });
+    } catch (e) {                         // storage full: put back what was changed
+      done.forEach(function (d) { try { if (d[1] == null) localStorage.removeItem(d[0]); else localStorage.setItem(d[0], d[1]); } catch (e2) {} });
+      return { ok: 0, skipped: skipped + Object.keys(clean).length };
+    }
+    return { ok: ok, skipped: skipped };
+  }
+
   function showSettings() {
     // tap the cog again to hide the panel
     if (resultsEl.querySelector('.settings')) { resultsEl.innerHTML = ''; return; }
@@ -892,11 +951,51 @@
         (cartoKey() ? '<div class="srow" style="margin-top:8px"><button id="styleoff" type="button" class="btn2">Back to standard map</button></div>' : '') +
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
+      '<div class="srow" style="margin-top:8px"><button id="movetoggle" type="button" class="btn2">📦 Move settings to another app ▸</button></div>' +
+      '<div id="movepanel" class="hidden">' +
+        '<p>In the old app tap Copy settings. In the new app paste into the box and tap Import. Your keys, saved places and speed-limit fixes come across. It contains your keys: paste it only into the new app.</p>' +
+        '<div class="srow"><button id="movecopy" type="button">Copy settings</button></div>' +
+        '<textarea id="movebox" rows="3" placeholder="Paste settings here" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>' +
+        '<div class="srow"><button id="moveimport" type="button">Import</button></div>' +
+        '<p id="movemsg" class="state" style="margin-top:8px;font-size:13px"></p>' +
+      '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 50</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 51</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
+    document.getElementById('movetoggle').addEventListener('click', function () {
+      var open = document.getElementById('movepanel').classList.toggle('hidden') === false;
+      this.textContent = '📦 Move settings to another app ' + (open ? '▾' : '▸');
+    });
+    var moveMsg = function (t) { document.getElementById('movemsg').textContent = t; };   // inside the panel: showNote would close it
+    document.getElementById('movecopy').addEventListener('click', function () {
+      var box = document.getElementById('movebox'), text = exportSettings();
+      box.value = text;
+      var shown = function () { box.focus(); box.select(); moveMsg('Press and hold the box, then Copy.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { moveMsg('Copied. Open the new app and paste it there.'); }, shown);
+      } else {
+        box.focus(); box.select();
+        var ok = false;
+        try { ok = document.execCommand('copy'); } catch (e) {}
+        if (ok) moveMsg('Copied. Open the new app and paste it there.'); else shown();
+      }
+    });
+    var moveSure = false;
+    document.getElementById('movebox').addEventListener('input', function () { moveSure = false; });
+    document.getElementById('moveimport').addEventListener('click', function () {
+      if (lastKmh != null && lastKmh >= 5 && Date.now() - lastFixT < 5000) { moveMsg('Park first. The app restarts after an import.'); return; }
+      var box = document.getElementById('movebox');
+      var has = lsGet(PLACES_KEY, []).length || lsGet(FLAGS_KEY, []).length || Object.keys(lsGet(LIMOV_KEY, {})).length;
+      if (has && !moveSure) { moveSure = true; moveMsg('This replaces the saved places and speed-limit fixes in this app. Tap Import again to confirm.'); return; }
+      var r = importSettings(box.value);
+      if (!r) { moveMsg('That is not settings from YB Maps.'); return; }
+      if (!r.ok) { moveMsg('Nothing was imported (' + r.skipped + ' skipped).'); return; }
+      box.value = '';
+      moveMsg('Imported ' + r.ok + (r.skipped ? ', skipped ' + r.skipped : '') + '. Reloading…');
+      setTimeout(function () { location.reload(); }, 900);
+    });
     document.getElementById('styletoggle').addEventListener('click', function () { document.getElementById('stylepanel').classList.toggle('hidden'); });
     document.getElementById('stylesave').addEventListener('click', function () {
       var v = document.getElementById('stylein').value.trim();

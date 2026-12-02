@@ -232,6 +232,7 @@ html, body {
 .settings p { margin: 4px 0 8px; color: #94a3b8; line-height: 1.4; }
 .settings .srow { display: flex; gap: 8px; }
 .settings input { flex: 1; }
+.settings textarea { display: block; width: 100%; box-sizing: border-box; margin: 8px 0; padding: 8px 12px; border: 0; border-radius: 12px; background: #1e293b; color: #e2e8f0; font-size: 13px; resize: none; }
 .settings .state { margin: 0 0 6px; font-weight: 700; }
 .bar .btn2 { background: #334155; }
 
