@@ -116,17 +116,32 @@ html, body {
 .nav {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   background: #2563eb;
   color: #fff;
-  border-radius: 12px;
-  padding: 8px 14px;
-  margin-top: 8px;
+  border-radius: 10px;
+  padding: 5px 12px;
+  margin-top: 6px;
 }
-.nav-icon { font-size: 40px; line-height: 1; width: 44px; text-align: center; }
+.nav-icon { font-size: 30px; line-height: 1; width: 34px; text-align: center; }
 .nav-body { display: flex; flex-direction: column; min-width: 0; }
-.nav-dist { font-size: 26px; font-weight: 800; line-height: 1.1; }
-.nav-text { font-size: 16px; font-weight: 600; opacity: 0.95; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-dist { font-size: 21px; font-weight: 800; line-height: 1.1; }
+.nav-text { font-size: 14px; font-weight: 600; opacity: 0.95; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.street:has(~ #undo:not(.hidden)) { visibility: hidden; }   /* the Undo bar uses the same spot for 8 s */
+/* name of the street you are on, bottom centre (between the left edge and the gauges) */
+.street {
+  position: fixed; z-index: 1000; pointer-events: none;
+  left: 8px; right: calc(env(safe-area-inset-right, 0px) + 72px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 28px);
+  display: flex; justify-content: center;
+}
+.street span {
+  max-width: 100%; padding: 6px 14px; border-radius: 14px;
+  background: rgba(15, 23, 42, 0.92); color: #fff; font-size: 17px; font-weight: 700;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
 .hidden { display: none !important; }
 .end-icon { background: none; border: none; }
 .end-icon div {
@@ -278,6 +293,7 @@ html, body {
     max-height: calc(100vh - 16px);
     overflow-y: auto;
   }
+  .street { left: calc(min(46vw, 440px) + 16px); }
   .warn { top: calc(env(safe-area-inset-top, 0px) + 8px); left: calc(min(46vw, 440px) + 16px); right: calc(env(safe-area-inset-right, 0px) + 72px); }
   .status { left: auto; right: calc(env(safe-area-inset-right, 0px) + 84px); max-width: 40%; transform: none; bottom: calc(env(safe-area-inset-bottom, 0px) + 144px); }
   .traffic-btn, .recenter-btn { right: calc(env(safe-area-inset-right, 0px) + 12px); }

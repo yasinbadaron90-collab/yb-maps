@@ -48,6 +48,8 @@
   var speedEl = document.getElementById('speed');
   var limitEl = document.getElementById('limit');
   var limitValEl = document.getElementById('limit-val');
+  var streetEl = document.getElementById('street');
+  var streetNameEl = document.getElementById('street-name');
 
   var gpsStatus = true; // initial "Waiting for GPS" message is a GPS message
 
@@ -136,6 +138,25 @@
   var lastQuery = { time: 0 };
   var queryBusy = false;
   var currentLimit;                // undefined until the first limit is known
+
+  // Name of the road you are on (from the same OSM road list as the speed limit). A new name must win 2 fixes in a row
+  // before it replaces the one showing, so it does not flicker at junctions; no name (null) hides it.
+  var streetShown = null, streetPend = null, streetPendN = 0;
+  function showStreet(name) {
+    if (!name) {
+      streetShown = null; streetPend = null; streetPendN = 0;
+      streetEl.classList.add('hidden');
+      return;
+    }
+    if (name === streetShown) { streetPend = null; streetPendN = 0; return; }
+    if (streetShown != null) {
+      if (name === streetPend) streetPendN++; else { streetPend = name; streetPendN = 1; }
+      if (streetPendN < 2) return;
+    }
+    streetShown = name; streetPend = null; streetPendN = 0;
+    streetNameEl.textContent = name;
+    streetEl.classList.remove('hidden');
+  }
 
   function showLimit(val, guess) {
     currentLimit = val;
@@ -275,6 +296,7 @@
     });
     if (!best) { curWay = null; return; }    // no road close by (GPS drift): keep what is showing, but flag/fix nothing
     var cand = { id: best.id, name: best.tags.name || best.tags.ref || 'this road' };
+    if (best.tags.name || best.tags.ref) showStreet(best.tags.name || best.tags.ref);   // an unnamed road changes nothing
     var guess = false;
     var ov = lsGet(LIMOV_KEY, {})[best.id];
     var val = ov != null ? ov : wayLimit(best.tags, moving ? angDiff(bestB, heading) < 90 : null);
@@ -298,6 +320,7 @@
     else if (limitCache ? off >= 480 : limitFails > 0) {          // road list stale, or OSM servers failing: TomTom or "?"
       var tv = ttFallback(lat, lon, moving, undefined);
       curWay = null;
+      showStreet(null);                   // no road list for here: show no name rather than an old one
       if (tv !== undefined) {
         limitGuess = false; showLimit(tv);
       } else if (!(ttLimit && ttLimit.way === undefined && distM(ttLimit.lat, ttLimit.lon, lat, lon) < 300)) {
@@ -871,7 +894,7 @@
       '<div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 49</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 50</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('styletoggle').addEventListener('click', function () { document.getElementById('stylepanel').classList.toggle('hidden'); });
@@ -2548,6 +2571,7 @@
     gpsStatus = true;
     speedEl.textContent = '--';                // never leave an old speed or limit on screen
     curWay = null; limitPend = undefined; limitPendN = 0; limitGuess = false;
+    showStreet(null);
     showLimit(null);
     closeLimitPanel();
     setStatus(msg, err.code === 1);
