@@ -559,8 +559,10 @@
     return parts.slice(0, 2).join(',').trim();
   }
 
+  var autoPickFn = null;   // set by a pasted Google link: the first result is used at once, no tap
   function showResults(list, onPick) {
     resultsEl.innerHTML = '';
+    if (autoPickFn) { var ap = autoPickFn; autoPickFn = null; if (list.length) { ap(list[0]); return; } }
     if (!list.length) {
       var m = document.createElement('div');
       m.className = 'msg';
@@ -890,7 +892,7 @@
     if (lat != null && !(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) { lat = null; lon = null; }
     return { lat: lat, lon: lon, name: name };
   }
-  function googleSay(t) { resultsEl.innerHTML = ''; var m = document.createElement('div'); m.className = 'msg'; m.textContent = t; resultsEl.appendChild(m); }
+  function googleSay(t) { autoPickFn = null; resultsEl.innerHTML = ''; var m = document.createElement('div'); m.className = 'msg'; m.textContent = t; resultsEl.appendChild(m); }
   function googleNameSearch(name, onPick, idx, alive) {
     var parts = name.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
     var tries = [name];
@@ -907,10 +909,6 @@
       nominatim(t, false).then(function (list) {
         if (!alive()) return;
         if (!list.length) return setTimeout(next, 1100);       // free server: 1 a second
-        if (lastLatLng) {
-          list.forEach(function (r) { r._dist = distM(lastLatLng.lat, lastLatLng.lng, parseFloat(r.lat), parseFloat(r.lon)); });
-          list.sort(function (x, y) { return x._dist - y._dist; });
-        }
         showResults(list.slice(0, 5), onPick);
       }).catch(function () { if (alive()) setTimeout(next, 1100); });
     }
@@ -918,6 +916,7 @@
   }
   function googleSearch(link, onPick, idx) {
     var alive = newSearch();
+    autoPickFn = onPick;
     var isShort = !/google\.[a-z.]+\/maps/i.test(link);
     var get;
     if (!isShort) get = Promise.resolve(link);
@@ -928,8 +927,8 @@
       var g = googleParse(full || link);
       if (g.lat != null) {
         var r = { display_name: g.name || 'Place from Google Maps', lat: g.lat, lon: g.lon };
-        if (lastLatLng) r._dist = distM(lastLatLng.lat, lastLatLng.lng, g.lat, g.lon);
-        showResults([r], onPick);
+        resultsEl.innerHTML = '';
+        onPick(r);
         return;
       }
       if (!g.name) { googleSay('Could not read a place from that link.'); return; }
@@ -937,6 +936,7 @@
     }).catch(function () { if (alive()) googleSay('Could not open the link. Check your signal and try again.'); });
   }
   function search(text, onPick, idx) {
+    autoPickFn = null;
     var gl = googleLink(text);
     if (gl) return googleSearch(gl, onPick, idx);
     var q = splitAreaQuery(text);
