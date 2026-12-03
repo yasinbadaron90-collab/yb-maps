@@ -873,7 +873,72 @@
     if (key) return tomtom(text, onPick, key, idx);
     osmSearch(text, onPick);
   }
+  // ---------- Google Maps links: share a place from Google Maps, paste the link in a box ----------
+  // Full links carry the place (pin position and/or name). Short links (maps.app.goo.gl) have to be opened first;
+  // a browser may not follow them, so only the Android app does (window.__ybResolve, from its shim).
+  var GLINK = /https?:\/\/(?:maps\.app\.goo\.gl|goo\.gl\/maps|(?:www\.|maps\.)?google\.[a-z.]+\/maps)[^\s"'<>]*/i;
+  function googleLink(t) { var m = String(t).match(GLINK); return m ? m[0] : null; }
+  function googleParse(u) {
+    var dec;
+    try { dec = decodeURIComponent(String(u).replace(/\+/g, ' ')); } catch (e) { dec = String(u).replace(/\+/g, ' '); }
+    var c = dec.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || dec.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) ||
+            dec.match(/[?&](?:q|ll|destination|query)=(-?\d+\.\d+)[, ]+(-?\d+\.\d+)/);
+    var n = dec.match(/\/maps\/place\/([^\/@?]+)/) || dec.match(/[?&](?:q|query|destination)=([^&]+)/);
+    var name = n ? n[1].trim() : '';
+    if (/^-?\d+\.\d+[, ]+-?\d+\.\d+$/.test(name)) name = '';
+    var lat = c ? parseFloat(c[1]) : null, lon = c ? parseFloat(c[2]) : null;
+    if (lat != null && !(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) { lat = null; lon = null; }
+    return { lat: lat, lon: lon, name: name };
+  }
+  function googleSay(t) { resultsEl.innerHTML = ''; var m = document.createElement('div'); m.className = 'msg'; m.textContent = t; resultsEl.appendChild(m); }
+  function googleNameSearch(name, onPick, idx, alive) {
+    var parts = name.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    var tries = [name];
+    if (parts.length > 2) tries.push(parts.slice(1).join(', '));                                   // without the shop name
+    if (parts.length > 2) tries.push(parts.slice(1).join(', ').replace(/^\d+[A-Za-z]?\s+/, ''));   // without the house number
+    var seen = {};
+    tries = tries.filter(function (t) { return t && !seen[t] && (seen[t] = 1); });
+    var i = 0;
+    if (getKey()) return plainSearch(name, onPick, idx);   // TomTom finds a shop by name and address in one go
+    function next() {
+      if (!alive()) return;
+      if (i >= tries.length) return plainSearch(name, onPick, idx);
+      var t = tries[i++];
+      nominatim(t, false).then(function (list) {
+        if (!alive()) return;
+        if (!list.length) return setTimeout(next, 1100);       // free server: 1 a second
+        if (lastLatLng) {
+          list.forEach(function (r) { r._dist = distM(lastLatLng.lat, lastLatLng.lng, parseFloat(r.lat), parseFloat(r.lon)); });
+          list.sort(function (x, y) { return x._dist - y._dist; });
+        }
+        showResults(list.slice(0, 5), onPick);
+      }).catch(function () { if (alive()) setTimeout(next, 1100); });
+    }
+    next();
+  }
+  function googleSearch(link, onPick, idx) {
+    var alive = newSearch();
+    var isShort = !/google\.[a-z.]+\/maps/i.test(link);
+    var get;
+    if (!isShort) get = Promise.resolve(link);
+    else if (window.__ybResolve) get = window.__ybResolve(link);
+    else { googleSay('Short Google links only open in the YB Maps Android app. Paste the place name instead.'); return; }
+    get.then(function (full) {
+      if (!alive()) return;
+      var g = googleParse(full || link);
+      if (g.lat != null) {
+        var r = { display_name: g.name || 'Place from Google Maps', lat: g.lat, lon: g.lon };
+        if (lastLatLng) r._dist = distM(lastLatLng.lat, lastLatLng.lng, g.lat, g.lon);
+        showResults([r], onPick);
+        return;
+      }
+      if (!g.name) { googleSay('Could not read a place from that link.'); return; }
+      googleNameSearch(g.name, onPick, idx, alive);
+    }).catch(function () { if (alive()) googleSay('Could not open the link. Check your signal and try again.'); });
+  }
   function search(text, onPick, idx) {
+    var gl = googleLink(text);
+    if (gl) return googleSearch(gl, onPick, idx);
     var q = splitAreaQuery(text);
     if (q && q.plain) return plainSearch(q.plain, onPick, idx);
     if (q) return areaSearch(text, q, onPick, getKey(), idx);
