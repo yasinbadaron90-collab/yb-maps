@@ -48,8 +48,6 @@
   var speedEl = document.getElementById('speed');
   var limitEl = document.getElementById('limit');
   var limitValEl = document.getElementById('limit-val');
-  var streetEl = document.getElementById('street');
-  var streetNameEl = document.getElementById('street-name');
 
   var gpsStatus = true; // initial "Waiting for GPS" message is a GPS message
 
@@ -145,7 +143,7 @@
   function showStreet(name) {
     if (!name) {
       streetShown = null; streetPend = null; streetPendN = 0;
-      streetEl.classList.add('hidden');
+      drawNames(true);
       return;
     }
     if (name === streetShown) { streetPend = null; streetPendN = 0; return; }
@@ -154,8 +152,83 @@
       if (streetPendN < 2) return;
     }
     streetShown = name; streetPend = null; streetPendN = 0;
-    streetNameEl.textContent = name;
-    streetEl.classList.remove('hidden');
+    drawNames();
+  }
+
+  // ---------- Street-name pills on the map (like Google Maps) ----------
+  // White pill under the car = road you are on; blue pill at the next turn = the street you turn onto; grey pills = named
+  // roads around you from the same OSM road list (no extra call). Redrawn on every GPS fix and zoom; pills never overlap
+  // (the car's and the turn's are placed first, then side streets nearest first, at most 6).
+  var nameLayer = null;
+  var NAME_ABBR = { Street: 'St', Road: 'Rd', Avenue: 'Ave', Drive: 'Dr', Crescent: 'Cres', Court: 'Ct', Boulevard: 'Blvd', Lane: 'Ln', Close: 'Cl', Terrace: 'Tce', Place: 'Pl' };
+  function abbrevName(n) {
+    return String(n).replace(/\b(Street|Road|Avenue|Drive|Crescent|Court|Boulevard|Lane|Close|Terrace|Place)\b/g, function (m) { return NAME_ABBR[m]; });
+  }
+  var namesAt = 0;
+  function drawNames(force) {
+    if (!map) return;
+    var now = Date.now();
+    if (!force && now - namesAt < 700) return;
+    namesAt = now;
+    if (!nameLayer) nameLayer = L.layerGroup().addTo(map);
+    nameLayer.clearLayers();
+    if (gpsStatus || !lastLatLng) return;
+    var placed = [];
+    function free(pt, w, h) {
+      for (var i = 0; i < placed.length; i++) {
+        if (Math.abs(placed[i].x - pt.x) < (placed[i].w + w) / 2 + 4 && Math.abs(placed[i].y - pt.y) < (placed[i].h + h) / 2 + 2) return false;
+      }
+      return true;
+    }
+    var rotA = 0, carPt = map.latLngToContainerPoint(lastLatLng);
+    if (mapEl.classList.contains('rot')) rotA = -(parseFloat(mapEl.style.getPropertyValue('--mr')) || 0) * Math.PI / 180;   // heading-up: work in screen directions
+    function put(latlng, text, cls) {
+      var pt = map.latLngToContainerPoint(latlng);
+      var w = Math.min(150, 14 + text.length * 7.5);
+      var sz = map.getSize();
+      var rx = pt.x, ry = pt.y;
+      if (rotA) {
+        var dx = pt.x - carPt.x, dy = pt.y - carPt.y;
+        rx = dx * Math.cos(rotA) - dy * Math.sin(rotA);
+        ry = dx * Math.sin(rotA) + dy * Math.cos(rotA);
+        if (Math.abs(rx) > 190 || Math.abs(ry) > 330) return false;     // roughly off the screen
+      } else if (pt.x + w / 2 < 0 || pt.y < -20 || pt.x - w / 2 > sz.x || pt.y > sz.y + 20) return false;
+      var cy = cls === 'cur' ? ry + 27 : cls === 'turn' ? ry - 22 : ry;     // where the pill really sits on screen
+      var cp = { x: rx, y: cy, w: w, h: cls === 'side' ? 24 : 28 };
+      if (!free(cp, w, cp.h)) return false;
+      placed.push(cp);
+      L.marker(latlng, {
+        icon: L.divIcon({ className: 'nm-icon', html: '<div class="' + cls + '">' + esc(text) + '</div>', iconSize: [0, 0] }),
+        interactive: false, keyboard: false, zIndexOffset: cls === 'side' ? -500 : cls === 'turn' ? 500 : 400
+      }).addTo(nameLayer);
+      return true;
+    }
+    var turnName = null;
+    if (steps && steps[stepIdx] && steps[stepIdx].name && steps[stepIdx].type !== 'arrive' && steps[stepIdx].type !== 'stop' && steps[stepIdx].type !== 'depart') {
+      turnName = steps[stepIdx].name;
+      put({ lat: steps[stepIdx].lat, lng: steps[stepIdx].lon }, abbrevName(turnName), 'turn');
+    }
+    if (streetShown) put(lastLatLng, abbrevName(streetShown), 'cur');
+    placed.push(rotA ? { x: 0, y: 0, w: 44, h: 44 } : { x: carPt.x, y: carPt.y, w: 44, h: 44 });   // the car arrow: side pills keep clear of it
+    if (!limitCache || map.getZoom() < 15 || distM(limitCache.lat, limitCache.lon, lastLatLng.lat, lastLatLng.lng) >= 450) return;
+    var seen = {}; seen[streetShown || ''] = 1; seen[turnName || ''] = 1;
+    var cand = [];
+    limitCache.ways.forEach(function (w) {
+      var nm = w.tags.name;
+      if (!nm || seen[nm]) return;
+      var bd = Infinity, bp = null;
+      for (var i = 0; i < w.geometry.length; i++) {
+        var d = distM(lastLatLng.lat, lastLatLng.lng, w.geometry[i].lat, w.geometry[i].lon);
+        if (d < bd) { bd = d; bp = w.geometry[i]; }
+      }
+      if (bp && bd < 250 && bd > 12) cand.push({ n: nm, d: bd, p: bp });
+    });
+    cand.sort(function (x, y) { return x.d - y.d; });
+    var n = 0;
+    for (var k = 0; k < cand.length && n < 6; k++) {
+      if (seen[cand[k].n]) continue;
+      if (put({ lat: cand[k].p.lat, lng: cand[k].p.lon }, abbrevName(cand[k].n), 'side')) { seen[cand[k].n] = 1; n++; }
+    }
   }
 
   function showLimit(val, guess) {
@@ -961,7 +1034,7 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 51</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 52</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('movetoggle').addEventListener('click', function () {
@@ -1040,6 +1113,7 @@
   document.getElementById('cog').addEventListener('click', showSettings);
   // tapping the map hides the settings panel
   map.on('click', function () { if (resultsEl.querySelector('.settings')) resultsEl.innerHTML = ''; });
+  map.on('zoomend', function () { drawNames(true); });
 
   // Press and hold the map to drop a pin: then choose to save it as a place or drive there
   var pinMarker = null, pinPt = null, pinWasEditing = false;
@@ -1522,6 +1596,7 @@
 
   function navStart(rt, noUpdate) {
     steps = null;
+    drawNames(true);
     if (!routeFromGps || !rt.legs) { navEl.classList.add('hidden'); document.getElementById('nav-then').classList.add('hidden'); return; }
     var list = [];
     rt.legs.forEach(function (leg) {
@@ -1558,6 +1633,7 @@
   }
   function navReset(arrived) {
     steps = null;
+    drawNames(true);
     navEl.classList.add('hidden'); document.getElementById('nav-then').classList.add('hidden');
     if (arrived) {          // on arrival the message playing is left to finish; waiting route news is now old
       sayQueue = sayQueue.filter(function (m) { return m.kind !== 'route'; });
@@ -1571,6 +1647,7 @@
     navIconEl.textContent = turnIcon(st);
     navDistEl.textContent = d == null ? '' : (st.type === 'arrive' ? fmtDist(d) : fmtDist(d));
     navTextEl.textContent = stepPhrase(st);
+    drawNames();
     var nx = st.type === 'arrive' ? null : steps[stepIdx + 1];
     var thenEl = document.getElementById('nav-then');
     thenEl.textContent = nx && nx.type !== 'stop' ? 'Then ' + turnIcon(nx) : '';
@@ -2658,6 +2735,7 @@
     checkRoute(c.latitude, c.longitude, c, pos.timestamp);
     trafficRefresh(c.latitude, c.longitude);
     navUpdate(c.latitude, c.longitude);
+    drawNames();
     placeWarn();
   }
 

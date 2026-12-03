@@ -128,20 +128,6 @@ html, body {
 .nav-dist { font-size: 21px; font-weight: 800; line-height: 1.1; }
 .nav-text { font-size: 14px; font-weight: 600; opacity: 0.95; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.street:has(~ #undo:not(.hidden)) { visibility: hidden; }   /* the Undo bar uses the same spot for 8 s */
-/* name of the street you are on, bottom centre (between the left edge and the gauges) */
-.street {
-  position: fixed; z-index: 1000; pointer-events: none;
-  left: 8px; right: calc(env(safe-area-inset-right, 0px) + 72px);
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 28px);
-  display: flex; justify-content: center;
-}
-.street span {
-  max-width: 100%; padding: 6px 14px; border-radius: 14px;
-  background: rgba(15, 23, 42, 0.92); color: #fff; font-size: 17px; font-weight: 700;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-}
 .hidden { display: none !important; }
 .end-icon { background: none; border: none; }
 .end-icon div {
@@ -277,7 +263,8 @@ html, body {
 #map.rot { touch-action: none; transition: transform 0.4s linear; }
 .pin-icon > div { transform-origin: 50% 94%; }
 .cam-icon > div, .stop-icon > div, .pin-icon > div { transform: rotate(calc(var(--mr, 0) * 1deg)); }
-#map.rot .cam-icon > div, #map.rot .stop-icon > div, #map.rot .pin-icon > div { transition: transform 0.4s linear; }
+.nm-icon > div { transform-origin: 0 0; transform: rotate(calc(var(--mr, 0) * 1deg)) translate(-50%, var(--ny, -50%)); }   /* rotate first, then offset: the offset stays in screen directions in heading-up mode */
+#map.rot .cam-icon > div, #map.rot .stop-icon > div, #map.rot .pin-icon > div, #map.rot .nm-icon > div { transition: transform 0.4s linear; }
 
 /* ---- stops (pickups) ---- */
 .stopnum { width: 20px; height: 20px; border-radius: 50%; flex: none; margin: 0 1px; background: #f59e0b; color: #0f172a; font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; border: 2px solid #fff; }
@@ -294,7 +281,6 @@ html, body {
     max-height: calc(100vh - 16px);
     overflow-y: auto;
   }
-  .street { left: calc(min(46vw, 440px) + 16px); }
   .warn { top: calc(env(safe-area-inset-top, 0px) + 8px); left: calc(min(46vw, 440px) + 16px); right: calc(env(safe-area-inset-right, 0px) + 72px); }
   .status { left: auto; right: calc(env(safe-area-inset-right, 0px) + 84px); max-width: 40%; transform: none; bottom: calc(env(safe-area-inset-bottom, 0px) + 144px); }
   .traffic-btn, .recenter-btn { right: calc(env(safe-area-inset-right, 0px) + 12px); }
@@ -337,3 +323,14 @@ html, body {
     box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); pointer-events: auto;
   }
 }
+
+/* street-name pills on the map (like Google Maps): road you are on (white, under the car), the street of the next turn (blue), nearby side streets (grey) */
+.nm-icon { background: none; border: none; }
+.nm-icon > div {
+  position: absolute; left: 0; top: 0; white-space: nowrap; max-width: 150px; overflow: hidden; text-overflow: ellipsis;
+  padding: 3px 9px; border-radius: 10px; font-size: 13px; font-weight: 700; line-height: 1.25;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); pointer-events: none;
+}
+.nm-icon .side { background: rgba(203, 213, 225, 0.95); color: #334155; }
+.nm-icon .cur { --ny: 14px; background: #fff; color: #0f172a; border: 1px solid #0f172a; font-size: 14px; }
+.nm-icon .turn { --ny: calc(-100% - 8px); background: #2563eb; color: #fff; border: 2px solid #fff; font-size: 14px; }
