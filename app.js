@@ -1079,7 +1079,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21a';   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21a', YB_WEB_SEQ = 1;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var b = document.getElementById('otabtn'), m = document.getElementById('otamsg');
     if (!b || !m || !window.__ybOta) return;
@@ -1090,14 +1090,14 @@
         if (routePts) { m.textContent = 'Clear the route first: the app reloads when it updates.'; return; }
         b.disabled = true; m.textContent = 'Updating...';
         window.__ybOta.apply(offer).then(function () { m.textContent = 'Done, reloading...'; },
-          function (e) { b.disabled = false; m.textContent = 'Update failed (' + why(e) + '). Nothing was changed.'; });
+          function (e) { offer = null; b.disabled = false; b.textContent = '\u2B07 Check for app update'; m.textContent = 'Update failed (' + why(e) + '). Nothing was changed. Tap to check again.'; });
         return;
       }
       b.disabled = true; m.textContent = 'Checking...';
       window.__ybOta.check().then(function (r) {
         b.disabled = false;
         if (r.minBinary > r.binary) { m.textContent = 'Update ' + r.ver + ' needs a new APK (it changes the phone part).'; return; }
-        if (r.ver === YB_WEB_VER) { m.textContent = 'Up to date (' + YB_WEB_VER + ').'; return; }
+        if (!(r.seq > YB_WEB_SEQ)) { m.textContent = 'Up to date (' + YB_WEB_VER + ').'; return; }
         offer = r.ver; b.textContent = '\u2B07 Install update ' + r.ver + ' (' + Math.max(1, Math.round(r.bytes / 1024)) + ' KB)';
         m.textContent = 'Update ' + r.ver + ' is ready. Running ' + YB_WEB_VER + '.';
       }, function (e) { b.disabled = false; m.textContent = 'Could not check (' + why(e) + '). Is there internet?'; });
@@ -2948,7 +2948,7 @@
     try { window.__ybOta.ok().catch(function () {}); } catch (e) {}
     try {
       window.__ybOta.check().then(function (r) {
-        if (r && r.ver !== YB_WEB_VER && r.minBinary <= r.binary) { var c = document.getElementById('cog'); if (c) c.setAttribute('data-upd', '1'); ybd('update on offer ' + r.ver); }
+        if (r && r.seq > YB_WEB_SEQ && r.minBinary <= r.binary) { var c = document.getElementById('cog'); if (c) c.setAttribute('data-upd', '1'); ybd('update on offer ' + r.ver); }
       }, function () {});
     } catch (e) {}
   }, 6000);

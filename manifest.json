@@ -1,14 +1,15 @@
 {
  "ver": "v21a",
- "minBinary": 27,
+ "seq": 1,
+ "minBinary": 28,
  "files": {
   "index.html": {
    "sha": "b1261392fe8802950559b739ee6a25c17ef9a2e96cbb553005e6b51186b9ac72",
    "size": 3674
   },
   "app.js": {
-   "sha": "4ffef900e1a9f0a20fd1f0292942af9905378655eff03d2804755c96042f0285",
-   "size": 147972
+   "sha": "72252ae55c21a6cfd46f4f9172337a4112757b283f9f36cbf3ed3e7c0d234be1",
+   "size": 148068
   },
   "style.css": {
    "sha": "92ea93bf40758a7a4d097ad058337770ace6dd41f755b89e704c3be622e19f70",
