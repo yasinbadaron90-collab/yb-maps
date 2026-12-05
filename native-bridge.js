@@ -399,4 +399,56 @@
   window.__ybResolve = function (u) { return P.resolveUrl({ url: u }).then(function (r) { return r && r.url; }); };
 
   window.__ybAndroid = { synth: synth, geo: geo, push: push };
+
+  // ---------- v21d layout: one menu button, one bottom sheet (see shim/android.css) ----------
+  function ui() {
+    try {
+      var bar = document.getElementById('bar'), body = document.body;
+      if (!bar || document.getElementById('yb-fab')) return;
+      var svg = function (d) { return '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>'; };
+      var fab = document.createElement('button'); fab.id = 'yb-fab'; fab.type = 'button'; fab.setAttribute('aria-label', 'Menu');
+      fab.innerHTML = svg('<path d="M4 7h16M4 12h16M4 17h16"/>').replace('width="22" height="22"', 'width="26" height="26"');
+      var menu = document.createElement('div'); menu.id = 'yb-menu'; menu.className = 'hidden';
+      var closeMenu = function () { menu.classList.add('hidden'); };
+      function own(label, icon, fn) {
+        var row = document.createElement('div'); row.className = 'yb-mi';
+        var b = document.createElement('button'); b.type = 'button'; b.setAttribute('aria-label', label); b.innerHTML = svg(icon);
+        b.addEventListener('click', fn); row.appendChild(b);
+        var t = document.createElement('span'); t.textContent = label; t.addEventListener('click', function () { b.click(); }); row.appendChild(t);
+        menu.appendChild(row); return row;
+      }
+      function moved(id, label) {
+        var el = document.getElementById(id); if (!el) return;
+        var row = document.createElement('div'); row.className = 'yb-mi'; el.parentNode.insertBefore(row, el); row.appendChild(el);
+        var t = document.createElement('span'); t.textContent = label; t.addEventListener('click', function () { el.click(); }); row.appendChild(t);
+        menu.appendChild(row);
+      }
+      var from = document.getElementById('from'), to = document.getElementById('to'), forced = false;
+      own('Search', '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>', function () { closeMenu(); if (to) to.focus(); });
+      moved('here', 'My location');
+      own('Change start', '<path d="M12 21s-6-5.5-6-10a6 6 0 1112 0c0 4.5-6 10-6 10z"/><circle cx="12" cy="11" r="2"/>', function () { closeMenu(); forced = true; bar.classList.remove('fromdef'); if (from) { from.focus(); from.select && from.select(); } });
+      moved('traffic', 'Live traffic');
+      moved('compass', 'Map direction');
+      moved('cog', 'Settings');
+      body.appendChild(menu); body.appendChild(fab);
+      fab.addEventListener('click', function (e) { e.stopPropagation(); menu.classList.toggle('hidden'); });
+      document.addEventListener('click', function (e) { if (!menu.contains(e.target) && e.target !== fab) closeMenu(); });
+      menu.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('button')) setTimeout(closeMenu, 50); });
+      // the From row only shows when the start is not "My location" (or when Change start was picked)
+      setInterval(function () {
+        var def = !from || from.value.trim().toLowerCase() === 'my location';
+        if (!def) forced = false;
+        bar.classList.toggle('fromdef', def && !forced && document.activeElement !== from);
+      }, 400);
+      // camera warning joins the bottom sheet (it sits between the turn and the trip row)
+      var warn = document.getElementById('warn'), trip = document.getElementById('trip');
+      if (warn && trip && trip.parentNode === bar) bar.insertBefore(warn, trip);
+      // the gauges, the menu button and the notes sit above the sheet: tell the CSS how tall it is
+      var setH = function () { document.documentElement.style.setProperty('--sheet-h', (bar.classList.contains('driving') ? bar.offsetHeight : 0) + 'px'); };
+      if (window.ResizeObserver) new ResizeObserver(setH).observe(bar);
+      new MutationObserver(setH).observe(bar, { attributes: true, attributeFilter: ['class'], subtree: true });
+      setH();
+    } catch (e) { dbg('ui error ' + e); }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ui); else ui();
 })();

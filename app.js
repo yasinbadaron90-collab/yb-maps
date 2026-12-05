@@ -1079,8 +1079,10 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21b', YB_WEB_SEQ = 2;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21d', YB_WEB_SEQ = 4;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
+    var sw = document.querySelector('.settings .sw');
+    if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
     var b = document.getElementById('otabtn'), m = document.getElementById('otamsg');
     if (!b || !m || !window.__ybOta) return;
     var offer = null;
@@ -1090,7 +1092,7 @@
         if (routePts) { m.textContent = 'Clear the route first: the app reloads when it updates.'; return; }
         b.disabled = true; m.textContent = 'Updating...';
         window.__ybOta.apply(offer).then(function () { m.textContent = 'Done, reloading...'; },
-          function (e) { offer = null; b.disabled = false; b.textContent = '\u2B07 Check for update'; m.textContent = 'Update failed (' + why(e) + '). Nothing was changed. Tap to check again.'; });
+          function (e) { offer = null; b.disabled = false; b.textContent = '\u2B07 Check'; m.textContent = 'Update failed (' + why(e) + '). Nothing was changed. Tap to check again.'; });
         return;
       }
       b.disabled = true; m.textContent = 'Checking...';
@@ -1117,12 +1119,11 @@
     box.className = 'settings';
     var has = !!getKey();
     box.innerHTML =
-      (window.__ybOta ? '<div class="otacard"><div class="otatitle">App update</div>' +
-        '<p id="otamsg" class="otasub">Web files ' + YB_WEB_VER + '</p>' +
-        '<div class="srow"><button id="otabtn" type="button" class="otabtn">\u2B07 Check for update</button></div>' +
-        '<div class="srow"><button id="otareset" type="button" class="otalink">Back to the built-in version</button></div></div>' : '') +
-      '<p class="state">Business search: ' + (has ? 'ON' : 'OFF') + '</p>' +
-      '<div class="srow"><button id="keytoggle" type="button" class="btn2">🔑 Business search key ▸</button></div>' +
+      (window.__ybOta ? '<div class="sec">Update</div><div class="otacard"><div class="otarow"><span id="otamsg" class="otasub">Web files ' + YB_WEB_VER + '</span>' +
+        '<button id="otabtn" type="button" class="otabtn">\u2B07 Check</button></div>' +
+        '<button id="otareset" type="button" class="otalink">Back to the built-in version</button></div>' : '') +
+      '<div class="sec">Navigation</div><div class="grp">' +
+      '<div class="srow"><button id="keytoggle" type="button" class="btn2">🔑 Business search key ▸</button><span class="sw' + (has ? ' on' : '') + '" role="img" aria-label="Business search ' + (has ? 'on' : 'off') + '"></span></div>' +
       '<div id="keypanel" class="hidden">' +
         '<p>Finds shops and businesses like Google Maps. Get a free key at developer.tomtom.com, then paste it here. It stays on this phone.</p>' +
         '<div class="srow"><input id="keyin" type="password" placeholder="Paste key" autocomplete="off">' +
@@ -1136,8 +1137,8 @@
         '<button id="stylesave" type="button">Save</button></div>' +
         (cartoKey() ? '<div class="srow" style="margin-top:8px"><button id="styleoff" type="button" class="btn2">Back to standard map</button></div>' : '') +
       '</div>' +
-      '<div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
-      '<div class="srow" style="margin-top:8px"><button id="movetoggle" type="button" class="btn2">📦 Move settings to another app ▸</button></div>' +
+      '</div><div class="sec">Map data</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
+      '</div><div class="sec">App</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="movetoggle" type="button" class="btn2">📦 Move settings to another app ▸</button></div>' +
       '<div id="movepanel" class="hidden">' +
         '<p>In the old app tap Copy settings. In the new app paste into the box and tap Import. Your keys, saved places and speed-limit fixes come across. It contains your keys: paste it only into the new app.</p>' +
         '<div class="srow"><button id="movecopy" type="button">Copy settings</button></div>' +
@@ -1146,8 +1147,9 @@
         '<p id="movemsg" class="state" style="margin-top:8px;font-size:13px"></p>' +
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
+      '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 52</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 52' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
@@ -2949,7 +2951,7 @@
     try { window.__ybOta.ok().catch(function () {}); } catch (e) {}
     try {
       window.__ybOta.check().then(function (r) {
-        if (r && r.seq > YB_WEB_SEQ && r.minBinary <= r.binary) { var c = document.getElementById('cog'); if (c) c.setAttribute('data-upd', '1'); ybd('update on offer ' + r.ver); }
+        if (r && r.seq > YB_WEB_SEQ && r.minBinary <= r.binary) { document.querySelectorAll('#cog, #yb-fab').forEach(function (c) { c.setAttribute('data-upd', '1'); }); ybd('update on offer ' + r.ver); }
       }, function () {});
     } catch (e) {}
   }, 6000);
