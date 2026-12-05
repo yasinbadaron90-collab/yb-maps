@@ -407,7 +407,7 @@ html, body {
 .yb-mi > #cog { position: relative !important; }
 #yb-menu #cog[data-upd]::after { top: 2px; right: 2px; }
 .card { bottom: calc(env(safe-area-inset-bottom, 0px) + 100px); }
-.recenter-btn { right: auto; left: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 28px); }
+.recenter-btn { left: auto; right: 80px; bottom: calc(env(safe-area-inset-bottom, 0px) + 28px); }
 .recenter-btn.traffic-btn { width: 52px; height: 52px; }
 .settings .sec { font-size: 12px; font-weight: 700; letter-spacing: .6px; color: #64748b; text-transform: uppercase; margin: 14px 4px 6px; }
 .settings .sec:first-child { margin-top: 4px; }
@@ -450,5 +450,9 @@ html, body {
 }
 
 @media (orientation: landscape) and (max-height: 560px) {
-  #bar.driving ~ .recenter-btn { left: calc(min(46vw, 420px) + 20px); }
+  #bar.driving ~ .recenter-btn { left: auto; right: 80px; bottom: 28px; }
+  #bar.driving > .trip { align-self: flex-start; width: fit-content; padding: 4px 8px; gap: 6px; border-radius: 18px; }
+  #bar.driving > .trip button { width: 40px; height: 40px; font-size: 17px; }
+  #bar.driving #trip-eta { font-size: 20px; }
+  #bar.driving #trip-rest, #bar.driving #trip-late { font-size: 12px; }
 }
