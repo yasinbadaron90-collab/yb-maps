@@ -1,0 +1,2957 @@
+(function () {
+  'use strict';
+
+  var DEFAULT_CENTER = [-33.9249, 18.4241]; // Cape Town
+  var OVERPASS_URLS = [
+    'https://overpass.openstreetmap.fr/api/interpreter',
+    'https://overpass.private.coffee/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://overpass-api.de/api/interpreter'
+  ];   // Android app: order changed (v17: private.coffee and kumi answer 200 with a database error page)
+  var LIMIT_REFETCH_M = 150;     // re-fetch the road list after moving this far from where it was fetched
+  var LIMIT_MIN_INTERVAL_MS = 3000;
+  var HEADING_MIN_SPEED = 1.5;   // m/s, below this GPS heading is unreliable
+  var DRIVABLE = {
+    motorway: 1, motorway_link: 1, trunk: 1, trunk_link: 1,
+    primary: 1, primary_link: 1, secondary: 1, secondary_link: 1,
+    tertiary: 1, tertiary_link: 1, unclassified: 1, residential: 1,
+    living_street: 1, service: 1, road: 1
+  };
+
+  var map = L.map('map', { zoomControl: false, attributionControl: true })
+    .setView(DEFAULT_CENTER, 17);
+
+  // Base map: CARTO Voyager when a (free) CARTO key is saved, else plain OpenStreetMap
+  var CARTO_KEY = 'yb-maps-carto-key';
+  var baseLayer = null;
+  function cartoKey() { try { return localStorage.getItem(CARTO_KEY) || ''; } catch (e) { return ''; } }
+  function setBase() {
+    var k = cartoKey();
+    if (baseLayer) map.removeLayer(baseLayer);
+    baseLayer = k
+      ? L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=' + encodeURIComponent(k), {
+          subdomains: 'abcd', maxZoom: 20,
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
+        })
+      : L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19,
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+        });
+    baseLayer.addTo(map);
+    baseLayer.bringToBack();
+    var fa = document.getElementById('attrib');
+    if (fa) fa.innerHTML = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' + (k ? ' &copy; <a href="https://carto.com/attributions">CARTO</a>' : '');
+  }
+  map.attributionControl.setPrefix(false);   // the "Leaflet" credit is not required; keeps the line short
+  setBase();
+
+  var statusEl = document.getElementById('status');
+  var speedEl = document.getElementById('speed');
+  var limitEl = document.getElementById('limit');
+  var limitValEl = document.getElementById('limit-val');
+
+  var gpsStatus = true; // initial "Waiting for GPS" message is a GPS message
+
+  function setStatus(text, isError) {
+    if (!text) { statusEl.classList.add('hidden'); return; }
+    if (text === 'Waiting for GPS…') { try { ybd('Waiting set by ' + String(new Error().stack).split('\n').slice(2, 5).join(' | ')); } catch (e) { } }
+    statusEl.textContent = text;
+    statusEl.classList.toggle('error', !!isError);
+    statusEl.classList.remove('hidden');
+  }
+
+  // ---------- Arrow marker ----------
+  var ARROW_SVG =
+    '<svg viewBox="0 0 44 44" xmlns="http://www.w3.org/2000/svg">' +
+    '<circle cx="22" cy="22" r="20" fill="rgba(37,99,235,0.18)"/>' +
+    '<path d="M22 4 L36 38 L22 30 L8 38 Z" fill="#2563eb" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>' +
+    '</svg>';
+
+  var arrowIcon = L.divIcon({
+    className: 'arrow-icon',
+    html: ARROW_SVG,
+    iconSize: [44, 44],
+    iconAnchor: [22, 22]
+  });
+
+  var marker = null;
+  var heading = 0;       // degrees, 0 = north, clockwise
+  var shownHeading = 0;  // unwrapped angle so rotation takes the short way
+  var rotOn = false;     // map turned so the road ahead is at the top (see "Heading-up map")
+
+  function setHeading(deg) {
+    // keep rotation continuous (avoid spinning 350 -> 10 the long way)
+    var diff = ((deg - shownHeading) % 360 + 540) % 360 - 180;
+    shownHeading += diff;
+    heading = deg;
+    if (marker) {
+      var svg = marker.getElement() && marker.getElement().querySelector('svg');
+      if (svg) svg.style.transform = 'rotate(' + shownHeading + 'deg)';
+    }
+    if (rotOn) setMapRot();
+  }
+
+  function bearing(a, b) {
+    var toRad = Math.PI / 180;
+    var y = Math.sin((b.lng - a.lng) * toRad) * Math.cos(b.lat * toRad);
+    var x = Math.cos(a.lat * toRad) * Math.sin(b.lat * toRad) -
+            Math.sin(a.lat * toRad) * Math.cos(b.lat * toRad) * Math.cos((b.lng - a.lng) * toRad);
+    return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  }
+
+  // ---------- Geometry helpers ----------
+  function distM(lat1, lon1, lat2, lon2) {
+    var R = 6371000, toRad = Math.PI / 180;
+    var dLat = (lat2 - lat1) * toRad, dLon = (lon2 - lon1) * toRad;
+    var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) *
+            Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  // distance in metres from point p to segment a-b (local flat projection)
+  function distToSegM(p, a, b) {
+    var kx = 111320 * Math.cos(p.lat * Math.PI / 180), ky = 110540;
+    var ax = (a.lon - p.lon) * kx, ay = (a.lat - p.lat) * ky;
+    var bx = (b.lon - p.lon) * kx, by = (b.lat - p.lat) * ky;
+    var dx = bx - ax, dy = by - ay;
+    var len2 = dx * dx + dy * dy;
+    var t = len2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2)) : 0;
+    var cx = ax + t * dx, cy = ay + t * dy;
+    return Math.sqrt(cx * cx + cy * cy);
+  }
+
+  // ---------- Speed limit ----------
+  function parseMaxspeed(raw) {
+    if (!raw) return null;
+    var s = String(raw).trim().toLowerCase();
+    // "ZA:urban" etc: the legal default for that kind of road, written instead of a number (same table CoMaps uses)
+    var imp = { 'za:urban': 60, 'za:rural': 100, 'za:motorway': 120 };
+    if (imp[s] != null) return imp[s];
+    var m = s.match(/^(\d+)\s*(mph|km\/h|kmh|kph)?$/);
+    if (!m) return null; // "none", "signals" etc -> unknown, never guess
+    var n = parseInt(m[1], 10);
+    if (m[2] === 'mph') n = Math.round(n * 1.609344);
+    return n;
+  }
+
+  var lastQuery = { time: 0 };
+  var queryBusy = false;
+  var currentLimit;                // undefined until the first limit is known
+
+  // Name of the road you are on (from the same OSM road list as the speed limit). A new name must win 2 fixes in a row
+  // before it replaces the one showing, so it does not flicker at junctions; no name (null) hides it.
+  var streetShown = null, streetPend = null, streetPendN = 0;
+  function showStreet(name) {
+    if (!name) {
+      streetShown = null; streetPend = null; streetPendN = 0;
+      drawNames(true);
+      return;
+    }
+    if (name === streetShown) { streetPend = null; streetPendN = 0; return; }
+    if (streetShown != null) {
+      if (name === streetPend) streetPendN++; else { streetPend = name; streetPendN = 1; }
+      if (streetPendN < 2) return;
+    }
+    streetShown = name; streetPend = null; streetPendN = 0;
+    drawNames();
+  }
+
+  // ---------- Street-name pills on the map (like Google Maps) ----------
+  // White pill under the car = road you are on; blue pill at the next turn = the street you turn onto; grey pills = named
+  // roads around you from the same OSM road list (no extra call). Redrawn on every GPS fix and zoom; pills never overlap
+  // (the car's and the turn's are placed first, then side streets nearest first, at most 6).
+  var nameLayer = null;
+  var NAME_ABBR = { Street: 'St', Road: 'Rd', Avenue: 'Ave', Drive: 'Dr', Crescent: 'Cres', Court: 'Ct', Boulevard: 'Blvd', Lane: 'Ln', Close: 'Cl', Terrace: 'Tce', Place: 'Pl' };
+  function abbrevName(n) {
+    return String(n).replace(/\b(Street|Road|Avenue|Drive|Crescent|Court|Boulevard|Lane|Close|Terrace|Place)\b/g, function (m) { return NAME_ABBR[m]; });
+  }
+  var namesAt = 0;
+  function drawNames(force) {
+    if (!map) return;
+    var now = Date.now();
+    if (!force && now - namesAt < 700) return;
+    namesAt = now;
+    if (!nameLayer) nameLayer = L.layerGroup().addTo(map);
+    nameLayer.clearLayers();
+    if (gpsStatus || !lastLatLng) return;
+    var placed = [];
+    function free(pt, w, h) {
+      for (var i = 0; i < placed.length; i++) {
+        if (Math.abs(placed[i].x - pt.x) < (placed[i].w + w) / 2 + 4 && Math.abs(placed[i].y - pt.y) < (placed[i].h + h) / 2 + 2) return false;
+      }
+      return true;
+    }
+    var rotA = 0, carPt = map.latLngToContainerPoint(lastLatLng);
+    if (mapEl.classList.contains('rot')) rotA = -(parseFloat(mapEl.style.getPropertyValue('--mr')) || 0) * Math.PI / 180;   // heading-up: work in screen directions
+    function put(latlng, text, cls) {
+      var pt = map.latLngToContainerPoint(latlng);
+      var w = Math.min(150, 14 + text.length * 7.5);
+      var sz = map.getSize();
+      var rx = pt.x, ry = pt.y;
+      if (rotA) {
+        var dx = pt.x - carPt.x, dy = pt.y - carPt.y;
+        rx = dx * Math.cos(rotA) - dy * Math.sin(rotA);
+        ry = dx * Math.sin(rotA) + dy * Math.cos(rotA);
+        if (Math.abs(rx) > 190 || Math.abs(ry) > 330) return false;     // roughly off the screen
+      } else if (pt.x + w / 2 < 0 || pt.y < -20 || pt.x - w / 2 > sz.x || pt.y > sz.y + 20) return false;
+      var cy = cls === 'cur' ? ry + 27 : cls === 'turn' ? ry - 22 : ry;     // where the pill really sits on screen
+      var cp = { x: rx, y: cy, w: w, h: cls === 'side' ? 24 : 28 };
+      if (!free(cp, w, cp.h)) return false;
+      placed.push(cp);
+      L.marker(latlng, {
+        icon: L.divIcon({ className: 'nm-icon', html: '<div class="' + cls + '">' + esc(text) + '</div>', iconSize: [0, 0] }),
+        interactive: false, keyboard: false, zIndexOffset: cls === 'side' ? -500 : cls === 'turn' ? 500 : 400
+      }).addTo(nameLayer);
+      return true;
+    }
+    var turnName = null;
+    if (steps && steps[stepIdx] && steps[stepIdx].name && steps[stepIdx].type !== 'arrive' && steps[stepIdx].type !== 'stop' && steps[stepIdx].type !== 'depart') {
+      turnName = steps[stepIdx].name;
+      put({ lat: steps[stepIdx].lat, lng: steps[stepIdx].lon }, abbrevName(turnName), 'turn');
+    }
+    if (streetShown) put(lastLatLng, abbrevName(streetShown), 'cur');
+    placed.push(rotA ? { x: 0, y: 0, w: 44, h: 44 } : { x: carPt.x, y: carPt.y, w: 44, h: 44 });   // the car arrow: side pills keep clear of it
+    if (routePts) return;   // Android app (v20): no grey side-street names while a route is showing
+    if (!limitCache || map.getZoom() < 15 || distM(limitCache.lat, limitCache.lon, lastLatLng.lat, lastLatLng.lng) >= 450) return;
+    var seen = {}; seen[streetShown || ''] = 1; seen[turnName || ''] = 1;
+    var cand = [];
+    limitCache.ways.forEach(function (w) {
+      var nm = w.tags.name;
+      if (!nm || seen[nm]) return;
+      var bd = Infinity, bp = null;
+      for (var i = 0; i < w.geometry.length; i++) {
+        var d = distM(lastLatLng.lat, lastLatLng.lng, w.geometry[i].lat, w.geometry[i].lon);
+        if (d < bd) { bd = d; bp = w.geometry[i]; }
+      }
+      if (bp && bd < 250 && bd > 12) cand.push({ n: nm, d: bd, p: bp });
+    });
+    cand.sort(function (x, y) { return x.d - y.d; });
+    var n = 0;
+    for (var k = 0; k < cand.length && n < 6; k++) {
+      if (seen[cand[k].n]) continue;
+      if (put({ lat: cand[k].p.lat, lng: cand[k].p.lon }, abbrevName(cand[k].n), 'side')) { seen[cand[k].n] = 1; n++; }
+    }
+  }
+
+  function showLimit(val, guess) {
+    currentLimit = val;
+    limitEl.classList.toggle('guess', !!guess && val != null);
+    if (val == null) {
+      limitValEl.textContent = '?';
+      limitEl.classList.add('unknown');
+      limitEl.classList.remove('three');
+    } else {
+      limitValEl.textContent = val;
+      limitEl.classList.remove('unknown');
+      limitEl.classList.toggle('three', String(val).length > 2);
+    }
+  }
+
+  // Every network call goes through this: the time limit covers the reply body too, so a hung connection always ends.
+  function fetchJson(url, ms, opts) {
+    var o = {}, k;
+    for (k in opts) o[k] = opts[k];
+    var outer = o.signal, ctl = new AbortController();
+    var abort = function () { ctl.abort(); };
+    var timer = setTimeout(abort, ms);
+    if (outer) { if (outer.aborted) abort(); else outer.addEventListener('abort', abort); }
+    o.signal = ctl.signal;
+    function done() { clearTimeout(timer); if (outer) outer.removeEventListener('abort', abort); }
+    return fetch(url, o).then(function (r) {
+      if (!r.ok) { var e = new Error('server ' + r.status); e.status = r.status; throw e; }
+      return r.json();
+    }).then(function (d) { done(); return d; }, function (e) { done(); throw e; });
+  }
+
+  // Ask the OSM data servers in turn; the first good answer wins.
+  var ovBadUntil = {};                 // Android app (v17): server index -> time before which it is tried last
+  function overpass(q, perServerMs) {
+    var now = Date.now(), order = [], late = [];
+    OVERPASS_URLS.forEach(function (u, i) { (now < (ovBadUntil[i] || 0) ? late : order).push(i); });
+    order = order.concat(late);
+    function tryAt(n) {
+      if (n >= order.length) return Promise.reject(new Error('OSM data servers busy'));
+      var i = order[n];
+      return fetchJson(OVERPASS_URLS[i], perServerMs, {
+        method: 'POST',
+        body: 'data=' + encodeURIComponent(q),
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+      }).then(function (d) { ovBadUntil[i] = 0; return d; }, function (e) {
+        ovBadUntil[i] = Date.now() + (e && e.name === 'AbortError' ? 60000 : 300000);   // a slow answer: 1 min; an error page or 5xx: 5 min
+        ybd('overpass server ' + (i + 1) + ' failed: ' + String(e && (e.name + ' ' + e.message)).slice(0, 60) + ' - tried last for ' + (e && e.name === 'AbortError' ? '1' : '5') + ' min');
+        return tryAt(n + 1);
+      });
+    }
+    return tryAt(0);
+  }
+
+  // The limits of every road within 500 m are fetched in one go and kept; each GPS fix then just picks the nearest
+  // road from that list (instant), so a new limit shows as soon as you turn into a road. Re-fetched every ~200 m.
+  // Second opinion from TomTom (posted limit "where available") for roads OpenStreetMap has no limit for.
+  var ttLimit = null;               // {lat, lon, way, val} last answer (val null = TomTom doesn't know either)
+  var ttBusy = false, ttLastTry = 0, ttFails = 0;
+  var TT_REUSE_M = 300;             // an answer holds for this far along the same OSM road
+  function parseTtLimit(s) {
+    var m = String(s || '').match(/^([\d.]+)\s*(MPH|KPH)?/i);
+    if (!m) return null;
+    var n = parseFloat(m[1]);
+    if (!isFinite(n) || n <= 0) return null;
+    return Math.round(/MPH/i.test(m[2] || '') ? n * 1.609344 : n);
+  }
+  // number = TomTom's limit, null = no limit known / no key / TomTom failing, undefined = asking right now
+  function ttFallback(lat, lon, moving, wayId) {
+    var key = getKey();
+    if (!key) return null;
+    var near = ttLimit && ttLimit.way === wayId && distM(ttLimit.lat, ttLimit.lon, lat, lon) < (wayId == null ? 120 : TT_REUSE_M);
+    if (near) return ttLimit.val;
+    var wait = Math.min(60000, 5000 * Math.pow(2, ttFails));
+    if (!ttBusy && Date.now() - ttLastTry > wait) {
+      ttBusy = true; ttLastTry = Date.now();
+      var url = 'https://api.tomtom.com/search/2/reverseGeocode/' + lat.toFixed(6) + ',' + lon.toFixed(6) +
+        '.json?key=' + encodeURIComponent(key) + '&returnSpeedLimit=true&radius=30' +
+        (moving ? '&heading=' + Math.round(heading) : '');
+      fetchJson(url, 6000)
+        .then(function (d) {
+          ttFails = 0;
+          var ad = d && d.addresses && d.addresses[0] && d.addresses[0].address;
+          ttLimit = { lat: lat, lon: lon, way: wayId, val: ad ? parseTtLimit(ad.speedLimit) : null };
+          if (gpsStatus) return;       // GPS lost while we waited: leave the sign on "?"
+          var at = lastLatLng || { lat: lat, lng: lon };
+          if (limitCache && distM(limitCache.lat, limitCache.lon, at.lat, at.lng) < 450) pickLimit(at.lat, at.lng, moving);
+          else if (!limitCache) { limitGuess = false; showLimit(ttLimit.val); }
+        })
+        .catch(function () { ttFails = Math.min(ttFails + 1, 4); })
+        .then(function () { ttBusy = false; });
+    }
+    return ttBusy && !ttFails ? undefined : null;   // after a failure, don't wait on retries
+  }
+
+  var limitCache = null;           // {lat, lon, ways}
+  var limitFails = 0, limitPend = undefined, limitPendN = 0, limitGuess = false;
+  var ROAD_RE = '^(' + Object.keys(DRIVABLE).join('|') + ')$';
+  // moving = true: ignore roads running across our heading (side streets, junction crossings)
+  // The number for a road: maxspeed, else the direction-specific one, else the legal default named in
+  // maxspeed:type / source:maxspeed (e.g. "ZA:urban"). forward: true/false = travelling with/against the way's drawn direction.
+  function wayLimit(t, forward) {
+    var v = parseMaxspeed(t.maxspeed);
+    if (v == null && forward != null) v = parseMaxspeed(forward ? t['maxspeed:forward'] : t['maxspeed:backward']);
+    if (v == null && forward == null && (t['maxspeed:forward'] || t['maxspeed:backward'])) {
+      // standing still: direction unknown. Same number both ways is fine; otherwise keep what the sign shows
+      var fv = parseMaxspeed(t['maxspeed:forward']), bv = parseMaxspeed(t['maxspeed:backward']);
+      return fv != null && fv === bv ? fv : undefined;
+    }
+    if (v == null) v = parseMaxspeed(t['maxspeed:type']);
+    if (v == null) v = parseMaxspeed(t['source:maxspeed']);
+    return v;
+  }
+  // ---------- Your own limits (typed in while parked) and the K53 / National Road Traffic Regulations defaults ----------
+  var LIMOV_KEY = 'yb-maps-limits', FLAGS_KEY = 'yb-maps-flags';
+  function lsGet(k, d) { try { var v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  // Law (reg. 292): 60 in an urban area, 100 outside one, 120 on a freeway. Used only when OSM and TomTom have no number.
+  // Urban or not is judged from how many streets sit around you; shown as a dashed sign so you know it is the general rule.
+  var URBAN_STREETS = { residential: 1, living_street: 1, unclassified: 1, tertiary: 1 };   // not 'service': farmyards and petrol stations sit on rural roads too
+  function legalDefault(tags, lat, lon) {
+    var h = tags.highway;
+    if (h === 'motorway' || h === 'motorway_link') return 120;
+    if (h === 'residential' || h === 'living_street' || h === 'service') return 60;
+    var n = 0;
+    if (limitCache) limitCache.ways.forEach(function (w) {
+      if (!URBAN_STREETS[w.tags.highway] || n >= 8) return;
+      for (var i = 0; i < w.geometry.length; i++) {
+        if (distM(lat, lon, w.geometry[i].lat, w.geometry[i].lon) < 250) { n++; return; }
+      }
+    });
+    return n >= 8 ? 60 : 100;
+  }
+  var curWay = null;               // the road the sign is currently reading from {id, name}
+
+  function pickLimit(lat, lon, moving) {
+    var p = { lat: lat, lon: lon }, best = null, bestD = 30, bestB = 0;
+    limitCache.ways.forEach(function (w) {
+      for (var i = 0; i < w.geometry.length - 1; i++) {
+        var g0 = w.geometry[i], g1 = w.geometry[i + 1];
+        var d = distToSegM(p, g0, g1);
+        if (d >= bestD) continue;
+        var b = bearing({ lat: g0.lat, lng: g0.lon }, { lat: g1.lat, lng: g1.lon });
+        if (moving && Math.min(angDiff(b, heading), angDiff(b + 180, heading)) > 50) continue;
+        bestD = d; best = w; bestB = b;
+      }
+    });
+    if (!best) { curWay = null; return; }    // no road close by (GPS drift): keep what is showing, but flag/fix nothing
+    var cand = { id: best.id, name: best.tags.name || best.tags.ref || 'this road' };
+    if (best.tags.name || best.tags.ref) showStreet(best.tags.name || best.tags.ref);   // an unnamed road changes nothing
+    var guess = false;
+    var ov = lsGet(LIMOV_KEY, {})[best.id];
+    var val = ov != null ? ov : wayLimit(best.tags, moving ? angDiff(bestB, heading) < 90 : null);
+    if (val === undefined) return;                           // one-way-only limits and we are not moving: keep the sign
+    if (val == null) {                                       // OSM has no limit here: ask TomTom (once per road stretch)
+      val = ttFallback(lat, lon, moving, best.id);
+      if (val === undefined) {                               // answer pending
+        if (curWay && curWay.id === best.id) return;         // same road as the sign: keep it
+        val = null;                                          // a different road: show "?", never the old road's number
+      } else if (val == null) { val = legalDefault(best.tags, lat, lon); guess = true; }
+    }
+    if (currentLimit == null || (val === currentLimit && guess === limitGuess)) { limitPend = val; limitPendN = 0; limitGuess = guess; curWay = cand; showLimit(val, guess); return; }
+    // a different value must win two fixes in a row before the sign changes (no flicker at junctions)
+    if (val === limitPend) limitPendN++; else { limitPend = val; limitPendN = 1; }
+    if (limitPendN >= 2) { limitGuess = guess; curWay = cand; showLimit(val, guess); }
+  }
+  function lookupLimit(lat, lon, moving) {
+    var now = Date.now();
+    var off = limitCache ? distM(limitCache.lat, limitCache.lon, lat, lon) : Infinity;
+    if (limitCache && off < 450) pickLimit(lat, lon, moving);
+    else if (limitCache ? off >= 480 : limitFails > 0) {          // road list stale, or OSM servers failing: TomTom or "?"
+      var tv = ttFallback(lat, lon, moving, undefined);
+      curWay = null;
+      showStreet(null);                   // no road list for here: show no name rather than an old one
+      if (tv !== undefined) {
+        limitGuess = false; showLimit(tv);
+      } else if (!(ttLimit && ttLimit.way === undefined && distM(ttLimit.lat, ttLimit.lon, lat, lon) < 300)) {
+        limitGuess = false; showLimit(null);             // waiting, and nothing recent to go on
+      }
+    }
+    var wait = Math.min(30000, LIMIT_MIN_INTERVAL_MS * Math.pow(2, limitFails));
+    if (queryBusy || off < LIMIT_REFETCH_M || now - lastQuery.time < wait) return;
+    queryBusy = true;
+    lastQuery = { time: now };
+
+    var q = '[out:json][timeout:10];way(around:500,' + lat.toFixed(6) + ',' + lon.toFixed(6) +
+            ')[highway~"' + ROAD_RE + '"];out tags geom;';
+    overpass(q, 15000)       // Android app (v18): was 8000
+      .then(function (data) {
+        limitFails = 0;
+        limitCache = {
+          lat: lat, lon: lon,
+          ways: (data.elements || []).filter(function (w) {
+            return w.geometry && w.tags && DRIVABLE[w.tags.highway];
+          })
+        };
+        if (gpsStatus) return;
+        var at = lastLatLng || { lat: lat, lng: lon };
+        pickLimit(at.lat, at.lng, moving);
+      })
+      .catch(function () {
+        limitFails = Math.min(limitFails + 1, 4);   // back off: 3, 6, 12, 24, 30 s
+      })
+      .then(function () {
+        queryBusy = false;
+      });
+  }
+
+  // ---------- Destination search + route ----------
+  var NOMINATIM = 'https://nominatim.openstreetmap.org/search';
+  var OSRM_SERVERS = [
+    'https://router.project-osrm.org/route/v1/driving/',
+    'https://routing.openstreetmap.de/routed-car/route/v1/driving/'
+  ];
+  var OFF_ROUTE_M = 50;
+  var OFF_ROUTE_MS = 4000;
+  var REROUTE_GAP_MS = 10000;
+  // Faster reroute: act sooner when the GPS direction can be trusted (see fastCheck)
+  var FAST_MIN_SPEED = 4, FAST_ACC_M = 25, FAST_FIX_GAP_MS = 2500, FAST_GAP_MS = 5000, REROUTE_FAIL_MS = 10000;
+  var AGREE_M = 25, AGREE_DEG = 45, NEAR_SEG_M = 50;
+  var AWAY_M = 25, AWAY_DEG = 15, AWAY_FIXES = 3, AWAY_RISE_M = 5;
+  var WRONG_DEG = 135, WRONG_MS = 3000, WRONG_MOVE_M = 25;
+  var KEPT_M = 100;
+  var FAST_DEST_M = 150, TURNED_AGAIN_DEG = 60, TT_REFUSED_MS = 1800000;
+
+  var fromEl = document.getElementById('from');
+  var toEl = document.getElementById('to');
+  var goEl = document.getElementById('go');
+  var resultsEl = document.getElementById('results');
+  var tripEl = document.getElementById('trip');
+  var clearEl = document.getElementById('clear');
+  // While a route is showing, fold the From/To boxes away (like Google) so the map stays visible; ✎ opens them again
+  var barEl = document.getElementById('bar');
+  var editingTrip = false;
+  function syncBarMode() {
+    barEl.classList.toggle('driving', !tripEl.classList.contains('hidden') && !editingTrip);
+  }
+  document.getElementById('edit-trip').addEventListener('click', function () {
+    editingTrip = !editingTrip;
+    syncBarMode();
+  });
+
+  var MY_LOC = 'My location';
+  var hereEl = document.getElementById('here');
+  var lastKmh = null, lastFixT = 0;
+  function isStopped() { return lastKmh != null && lastKmh < 5 && Date.now() - lastFixT < 5000; }   // unknown counts as moving
+  var lastLatLng = null;       // latest GPS fix
+  var fromPt = null;           // null = use my GPS position
+  var toPt = null;
+  var routeLine = null, endMarker = null, startMarker = null;
+  var routeOpts = [], routeSel = 0;            // only the fastest route is kept (a list of one)
+  var routeBaseAt = 0, lastTrafficCheck = 0;
+  var routeGen = 0;            // goes up when a route is set or cleared: a late traffic answer is then ignored
+  var routePts = null;         // [{lat, lon}]
+  var routeCum = null;         // metres along the route at each point
+  var routeIdx = 0;            // where we are along routePts
+  var tripFrac = 1;            // share of the route still to drive (1 = all)
+  var routeFromGps = true;
+  var routeInputs = null;       // {toText, fromText, fromPt} as they were when the route was made
+  var offSince = 0, lastReroute = 0, routing = false;
+  var armed = false;            // the fast rules only work once the car has been seen driving this route
+  var agreeN = 0;               // fixes in a row that run along the route
+  var awayRun = null, wrongRun = null, fastSince = 0;   // what the fast rules are counting
+  var prevOff = null;           // metres off the route at the previous trusted fix
+  var lastFixStamp = 0, trustedFix = null;              // trustedFix: {at, heading}, or null
+  var unarmedReroutes = 0;      // automatic reroutes since the car was last seen on a route
+  var keptFrom = null, keptAt = 0;   // metres along the route: where the car started following it, and the last place
+  var rerouteHoldUntil = 0, ttRefusedUntil = 0;
+  var pauseFollowUntil = 0;
+  var resetZoom = false;
+
+  var endIcon = L.divIcon({
+    className: 'end-icon', html: '<div></div>', iconSize: [22, 22], iconAnchor: [11, 11]
+  });
+
+  // ---------- Stops (pickups on the way). Order = the order listed ----------
+  var stopsEl = document.getElementById('stops');
+  var stops = [];                 // [{row, input, pt, done}]
+  var MAX_STOPS = 8;
+  var stopLayer = L.layerGroup().addTo(map);
+
+  function viaList() {            // stops still to do, in order
+    return stops.filter(function (s) { return s.pt && !s.done; });
+  }
+  function drawStopMarkers() {
+    stopLayer.clearLayers();
+    stops.forEach(function (s, i) {
+      if (!s.pt) return;
+      L.marker(s.pt, {
+        icon: L.divIcon({
+          className: 'stop-icon' + (s.done ? ' done' : ''),
+          html: '<div>' + (s.done ? '✓' : (i + 1)) + '</div>',
+          iconSize: [26, 26], iconAnchor: [13, 13]
+        }),
+        interactive: false, keyboard: false
+      }).addTo(stopLayer);
+    });
+  }
+  function renumberStops() {
+    stops.forEach(function (s, i) { s.num.textContent = i + 1; });
+  }
+  function resetStops() {
+    stops.forEach(function (s) { s.row.remove(); });
+    stops.length = 0;
+    stopLayer.clearLayers();
+  }
+  function setTripText() {
+    var rt = routeOpts[routeSel];
+    if (!rt) return;
+    var n = viaList().length;
+    var dur = rt.duration * tripFrac;
+    var eta = new Date(Date.now() + dur * 1000);
+    var hh = ('0' + eta.getHours()).slice(-2) + ':' + ('0' + eta.getMinutes()).slice(-2);
+    var m = rt.distance * tripFrac, delay = (rt.delay || 0) * tripFrac;
+    var km = m >= 1000 ? (m / 1000).toFixed(1) + ' km' : Math.round(m) + ' m';
+    var late = [delay >= 60 ? '+' + Math.round(delay / 60) + ' min traffic' : '', n ? '📍' + n : ''].filter(Boolean).join(' ');
+    document.getElementById('trip-eta').textContent = hh;
+    document.getElementById('trip-rest').textContent = fmtDur(dur) + ' · ' + km;
+    document.getElementById('trip-late').textContent = late;
+  }
+
+  var leftDest = false;           // with stops: only "arrived" once we have moved away from where we started or from the destination
+  var routeStartPt = null;
+  var routeViaS = [];             // stops this route was built with (legs match these, in order)
+  function markStopDone(s) {
+    if (!s || s.done) return;
+    s.done = true;
+    drawStopMarkers();
+    setTripText();
+    var nm = s.input.value.trim();
+    flash('Stop reached' + (nm ? ': ' + nm : ''), false, 4000);
+    if (steps) speak('Stop reached' + (nm ? ', ' + nm : ''));
+  }
+
+  function shortName(r) {
+    var parts = String(r.display_name || '').split(',');
+    return parts.slice(0, 2).join(',').trim();
+  }
+
+  var autoPickFn = null;   // set by a pasted Google link: the first result is used at once, no tap
+  function showResults(list, onPick) {
+    resultsEl.innerHTML = '';
+    if (autoPickFn) { var ap = autoPickFn; autoPickFn = null; if (list.length) { ap(list[0]); return; } }
+    if (!list.length) {
+      var m = document.createElement('div');
+      m.className = 'msg';
+      m.textContent = 'No places found';
+      resultsEl.appendChild(m);
+      return;
+    }
+    list.forEach(function (r) {
+      var d = document.createElement('div');
+      d.className = 'res';
+      var left = document.createElement('span');
+      left.className = 'res-name';
+      var parts = String(r.display_name).split(',');
+      var t = document.createElement('b');
+      t.textContent = parts[0];
+      var rest = document.createElement('small');
+      rest.textContent = parts.slice(1, 4).join(',').trim();
+      left.appendChild(t);
+      left.appendChild(rest);
+      d.appendChild(left);
+      if (r._dist != null) {
+        var dist = document.createElement('span');
+        dist.className = 'res-dist';
+        dist.textContent = fmtDist(r._dist);
+        d.appendChild(dist);
+      }
+      d.addEventListener('click', function () {
+        resultsEl.innerHTML = '';
+        onPick(r);
+      });
+      resultsEl.appendChild(d);
+    });
+  }
+
+  function nominatim(text, bounded, extra) {
+    var url = NOMINATIM + '?format=jsonv2&limit=10&q=' + encodeURIComponent(text) + (extra || '');
+    if (biasLL()) {
+      var b = biasLL(), d = bounded ? 0.3 : 0.7; // ~30 km box, or soft bias
+      url += '&viewbox=' + (b.lng - d) + ',' + (b.lat + d) + ',' + (b.lng + d) + ',' + (b.lat - d);
+      if (bounded) url += '&bounded=1';
+    }
+    return fetchJson(url, 8000, { headers: { 'Accept': 'application/json' } });
+  }
+
+  // Nearest first. Looks within ~30 km of me, widens if nothing is found.
+  function osmSearch(text, onPick, note) {
+    var alive = newSearch();
+    if (note) {
+      var nn = document.createElement('div');
+      nn.className = 'msg';
+      nn.textContent = note;
+      resultsEl.insertBefore(nn, resultsEl.firstChild);
+    }
+    var first = biasLL() ? nominatim(text, true) : nominatim(text, false);
+    var widened = false;
+    first
+      .then(function (list) {
+        if (list.length || !biasLL()) return list;
+        widened = true;
+        return nominatim(text, false);
+      })
+      .then(function (list) {
+        if (!alive()) return;
+        if (biasLL()) {
+          list.forEach(function (r) {
+            r._dist = distM(biasLL().lat, biasLL().lng, parseFloat(r.lat), parseFloat(r.lon));
+          });
+          list.sort(function (x, y) { return x._dist - y._dist; });
+        }
+        showResults(list.slice(0, 8), onPick);
+        if (widened && list.length) {
+          var n = document.createElement('div');
+          n.className = 'msg';
+          n.textContent = 'None within 30 km. Showing the nearest found. Tip: press and hold the map to drop a pin.';
+          resultsEl.insertBefore(n, resultsEl.firstChild);
+        }
+      })
+      .catch(function () {
+        if (!alive()) return;
+        resultsEl.innerHTML = '<div class="msg">Search failed. Try again.</div>';
+      });
+  }
+
+  // ---------- Business search key (TomTom), stored on this phone only ----------
+  var KEY_NAME = 'yb-maps-tomtom-key';
+  function getKey() { try { return localStorage.getItem(KEY_NAME) || ''; } catch (e) { return ''; } }
+  function setKey(v) { checkFails = 0; checkWaitUntil = 0; ttRefusedUntil = 0; try { if (v) localStorage.setItem(KEY_NAME, v); else localStorage.removeItem(KEY_NAME); } catch (e) {} }
+
+  function tomtom(text, onPick, key, idx) {
+    var alive = newSearch();
+    function call(withRadius) {
+      var url = 'https://api.tomtom.com/search/2/search/' + encodeURIComponent(text) +
+                '.json?key=' + encodeURIComponent(key) + '&limit=10&language=en-GB';
+      if (idx) url += '&idxSet=' + idx;
+      if (biasLL()) {
+        url += '&lat=' + biasLL().lat + '&lon=' + biasLL().lng;
+        if (withRadius) url += '&radius=60000';
+      }
+      return fetchJson(url, 8000).then(function (d) { return d.results || []; });
+    }
+    // TomTom misses some places OSM has (and the other way round), so ask both and merge.
+    var osmList = nominatim(text, !!biasLL())
+      .then(function (l) { return l.length || !biasLL() ? l : nominatim(text, false); })
+      .catch(function () { return []; });
+    call(true)
+      .then(function (list) { return list.length || !biasLL() ? list : call(false); })
+      .then(function (list) { return osmList.then(function (o) { return { tt: list, osm: o }; }); })
+      .then(function (both) {
+        if (!alive()) return;
+        var list = both.tt;
+        var out = list.map(function (r) {
+          var addr = (r.address && r.address.freeformAddress) || '';
+          var name = r.poi && r.poi.name;
+          return {
+            display_name: name ? name + ', ' + addr : addr,
+            lat: r.position.lat, lon: r.position.lon,
+            _dist: biasLL() ? distM(biasLL().lat, biasLL().lng, r.position.lat, r.position.lon) : null
+          };
+        });
+        both.osm.forEach(function (r) {
+          var la = parseFloat(r.lat), lo = parseFloat(r.lon);
+          var dup = out.some(function (o) { return distM(o.lat, o.lon, la, lo) < 80; });
+          if (dup) return;
+          out.push({
+            display_name: r.display_name, lat: la, lon: lo,
+            _dist: biasLL() ? distM(biasLL().lat, biasLL().lng, la, lo) : null
+          });
+        });
+        if (biasLL()) out.sort(function (x, y) { return x._dist - y._dist; });
+        showResults(out.slice(0, 8), onPick);
+      })
+      .catch(function (err) {
+        if (!alive()) return;
+        var why = err && err.status === 403 || err && err.status === 401 ? 'key not accepted'
+                : err && err.status === 429 ? 'daily limit reached' : 'no connection';
+        osmSearch(text, onPick, 'Business search failed (' + why + '). Using free map data.');
+      });
+  }
+
+  // ---------- "mosque Kasselsvlei" / "petrol station near Bellville": that kind of place around that area ----------
+  var KINDS = [   // [words typed, what to search for, heading, how a result of this kind is named or categorised]
+    ['mosques?|masjids?|musjids?|masaajid', 'mosque', 'Mosques', 'mosque|masjid|musjid|masaajid|jamaa?t'],
+    ['church(?:es)?', 'church', 'Churches', 'church|kerk|cathedral|chapel'],
+    ['petrol stations?|petrol|filling stations?|fuel|garages?', 'petrol station', 'Petrol stations', 'petrol|filling|fuel|garage|service station'],
+    ['supermarkets?|shops?', 'supermarket', 'Shops', 'supermarket|shop|market'],
+    ['restaurants?|take ?aways?', 'restaurant', 'Restaurants', 'restaurant|take ?away|fast.food'],
+    ['atms?', 'atm', 'ATMs', '\\batm\\b|cash dispenser'],
+    ['hospitals?', 'hospital', 'Hospitals', 'hospital'],
+    ['pharmacy|pharmacies|chemists?', 'pharmacy', 'Pharmacies', 'pharmacy|chemist'],
+    ['police stations?|police', 'police station', 'Police stations', 'police'],
+    ['parking', 'parking', 'Parking', 'parking']
+  ];
+  var ROAD_WORD = /^(street|st|road|rd|avenue|ave|drive|dr|lane|way|close|crescent|square|bend|court|station)$/i;
+  function kindOf(words) {
+    for (var i = 0; i < KINDS.length; i++) if (new RegExp('^(?:' + KINDS[i][0] + ')$', 'i').test(words)) return KINDS[i];
+    return null;
+  }
+  // -> null: ordinary search. {plain}: that kind, nearest to me. {what, label, match, where, loose}: that kind around an area.
+  // loose = no "near"/"in" typed, so the words must turn out to be a real area or road
+  function splitAreaQuery(text) {
+    var t = text.replace(/\s+/g, ' ').trim().replace(/ please$/i, '').replace(/^(the )?(nearest|closest) /i, '');
+    var _br = t.match(/^(engen|engine|enjen|shell|bp|caltex|sasol|total|astron)(?: (garage|petrol|petrol station|fuel|fuel station|filling station|station|service station))?(?: (?:near ?by|near me|close by|around me|here))?$/i);
+    if (_br && (_br[2] || /^(engen|caltex|sasol|astron)$/i.test(_br[1]))) return { plain: (/^(engine|enjen)$/i.test(_br[1]) ? 'Engen' : _br[1]) + ' petrol station' };   // Android app (v20d)
+    if (kindOf(t)) return null;                          // just "petrol station": nearest to me, as before
+    var m, k = null;
+    // "around me", "in the area", "near town"... = nearest to me, never a place name to look up
+    m = t.match(/^(.+?) (?:near ?by(?: me)?|close ?by(?: me)?|(?:near|close to|around|in) (?:me(?: now)?|us|here|town|my area|the area|this area)|here)$/i);
+    if (m) return { plain: kindOf(m[1]) ? kindOf(m[1])[1] : m[1] };
+    var what, where, loose = false;
+    m = t.match(/^(.+?) (near|close to|around|in) (.+)$/i);
+    if (m && (kindOf(m[1]) || /^(near|close to)$/i.test(m[2]))) {      // "in"/"around" only after a known kind
+      k = kindOf(m[1]); what = k ? k[1] : m[1]; where = m[3];
+    } else {
+      for (var i = 0; i < KINDS.length && !k; i++) {       // "Kasselsvlei mosque" (area first, kind last)
+        var end = t.match(new RegExp('^(.+?) (?:' + KINDS[i][0] + ')$', 'i'));
+        if (end) { k = KINDS[i]; what = k[1]; where = end[1]; loose = true; }
+      }
+      if (!k) return null;
+    }
+    where = where.trim();
+    var words = where.split(' ');
+    if (/^(near|in|close|around|nearest|closest|the)$/i.test(where) || ROAD_WORD.test(where) || kindOf(where) ||
+        (loose && (/^\d/.test(where) || /\b(near|in|close to|around)$/i.test(where) || ROAD_WORD.test(words[0])))) return null;
+    return { what: what, label: k ? k[2] : what, match: k ? k[3] : null, where: where, loose: loose };
+  }
+  function isAreaHit(r) {          // an area or a road, not a shop, building or bus stop
+    var c = r.category || r['class'];
+    return c === 'place' || c === 'boundary' || (c === 'highway' && r.type !== 'bus_stop') || (c === 'landuse' && r.type === 'residential');
+  }
+  function wordsIn(text, name) {
+    name = String(name).toLowerCase();
+    return text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).every(function (w) { return name.indexOf(w) >= 0; });
+  }
+  // where is that area? "home"/"work" = your saved place. Otherwise OpenStreetMap first, then TomTom
+  function findArea(q, key) {
+    var own = q.where.toLowerCase().replace(/^(my )/, '').replace(/^(house)$/, 'home');
+    var saved = getPlaces().filter(function (p) { return p.name.toLowerCase() === own; })[0];
+    if (saved) return Promise.resolve({ lat: saved.lat, lon: saved.lon, name: saved.name });
+    if (/^(my |(home|work|house|me|me now|us|here|town|the area|this area)$)/i.test(q.where)) return Promise.resolve(null);   // never look these up on the world map
+    return nominatim(q.where, false, '&countrycodes=za').catch(function () { return []; }).then(function (l) {
+      if (l.length) {
+        // a suburb or town with exactly that name wins (the top hit for "Bellville" is its train station)
+        var hit = l.filter(function (r) {
+          var c = r.category || r['class'];
+          return (c === 'place' || c === 'boundary') && String(r.display_name).split(',')[0].toLowerCase() === q.where.toLowerCase();
+        })[0] || l[0];
+        if (q.loose && !(isAreaHit(hit) && wordsIn(q.where, hit.display_name))) return null;
+        return { lat: parseFloat(hit.lat), lon: parseFloat(hit.lon), name: shortName(hit) };
+      }
+      if (!key) return null;
+      var url = 'https://api.tomtom.com/search/2/geocode/' + encodeURIComponent(q.where) + '.json?key=' + encodeURIComponent(key) +
+        '&limit=1&countrySet=ZA' + (biasLL() ? '&lat=' + biasLL().lat + '&lon=' + biasLL().lng : '');
+      return fetchJson(url, 8000).then(function (d) {
+        var r = d.results && d.results[0];
+        if (!r || (q.loose && !/^(Geography|Street|Cross Street)$/.test(r.type))) return null;
+        return { lat: r.position.lat, lon: r.position.lon, name: (r.address && r.address.freeformAddress) || q.where };
+      });
+    });
+  }
+  function ttItem(r) {
+    var addr = (r.address && r.address.freeformAddress) || '';
+    var name = r.poi && r.poi.name;
+    return { display_name: name ? name + ', ' + addr : addr, lat: r.position.lat, lon: r.position.lon,
+             cat: ((r.poi && r.poi.categories) || []).join(' ') };
+  }
+  function osmItem(r) {
+    return { display_name: r.display_name, lat: parseFloat(r.lat), lon: parseFloat(r.lon), cat: (r.type || '').replace(/_/g, ' ') };
+  }
+  // places of one kind around a point, widening from 5 km to 15 km
+  function around(what, area, key) {
+    if (!key) {
+      var d = 0.08;
+      return fetchJson(NOMINATIM + '?format=jsonv2&limit=20&bounded=1&q=' + encodeURIComponent(what) + '&viewbox=' +
+        (area.lon - d) + ',' + (area.lat + d) + ',' + (area.lon + d) + ',' + (area.lat - d), 8000)
+        .then(function (l) { return l.map(osmItem); });
+    }
+    function call(radius) {
+      return fetchJson('https://api.tomtom.com/search/2/search/' + encodeURIComponent(what) + '.json?key=' + encodeURIComponent(key) +
+        '&limit=20&language=en-GB&idxSet=POI&lat=' + area.lat + '&lon=' + area.lon + '&radius=' + radius, 8000)
+        .then(function (d) { return (d.results || []).map(ttItem); });
+    }
+    return call(5000).then(function (l) { return l.length ? l : call(15000); });
+  }
+  // a place actually called what was typed ("Kasselsvlei Mosque") goes on top: right area words AND right kind
+  function namedMatches(text, q, key) {
+    var req = key
+      ? fetchJson('https://api.tomtom.com/search/2/search/' + encodeURIComponent(text) + '.json?key=' + encodeURIComponent(key) +
+          '&limit=10&language=en-GB&idxSet=POI&countrySet=ZA' + (biasLL() ? '&lat=' + biasLL().lat + '&lon=' + biasLL().lng : ''), 8000)
+          .then(function (d) { return (d.results || []).map(ttItem); })
+      : nominatim(text, false, '&countrycodes=za').then(function (l) { return l.map(osmItem); });
+    var kind = new RegExp(q.match || q.what.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    return req.then(function (l) {
+      return l.filter(function (r) {
+        var name = String(r.display_name).split(',')[0];
+        return wordsIn(q.where, name) && kind.test(name + ' ' + r.cat);
+      });
+    }).catch(function () { return []; });
+  }
+  // Only the newest search may write results, and only while its "Searching…" line is still on screen
+  // (typing, ✕, settings, a dropped pin or another list all end it)
+  var searchSeq = 0, pendingMark = null;
+  function endSearch() {            // drop a search in progress and its "Searching…" line
+    searchSeq++;
+    if (pendingMark && pendingMark.parentNode) pendingMark.remove();
+    pendingMark = null;
+  }
+  function newSearch() {
+    var seq = ++searchSeq;
+    resultsEl.innerHTML = '';
+    var mark = document.createElement('div');
+    mark.className = 'msg';
+    mark.textContent = 'Searching…';
+    resultsEl.appendChild(mark);
+    pendingMark = mark;
+    return function () { return seq === searchSeq && mark.parentNode === resultsEl; };
+  }
+  function areaSearch(text, q, onPick, key, idx) {
+    var alive = newSearch();
+    var plain = function () { if (alive()) plainSearch(text, onPick, idx); };
+    var pause = function () { return new Promise(function (ok) { setTimeout(ok, key ? 0 : 1100); }); };  // free server: 1 a second
+    findArea(q, key).then(function (area) {
+      if (!alive()) return;
+      if (!area) {
+        if (/^(my |(home|work|house)$)/i.test(q.where)) return plainSearch(q.what, onPick, idx);   // nothing saved by that name
+        return plain();
+      }
+      var named;
+      return pause().then(function () { return namedMatches(text, q, key); })
+        .then(function (n) { named = n; return pause(); })
+        .then(function () { return around(q.what, area, key).catch(function () { return []; }); })
+        .then(function (near) {
+          if (!alive()) return;
+          near.sort(function (x, y) { return distM(area.lat, area.lon, x.lat, x.lon) - distM(area.lat, area.lon, y.lat, y.lon); });
+          var out = [];
+          named.concat(near).forEach(function (r) {
+            if (out.some(function (o) { return o.display_name.split(',')[0] === r.display_name.split(',')[0] && distM(o.lat, o.lon, r.lat, r.lon) < 80; })) return;
+            if (biasLL()) r._dist = distM(biasLL().lat, biasLL().lng, r.lat, r.lon);   // shown: how far from me
+            out.push(r);
+          });
+          if (!out.length) return plain();
+          showResults(out.slice(0, 10), onPick);
+          var head = document.createElement('div');
+          head.className = 'msg';
+          head.textContent = q.label + ' near ' + area.name;
+          resultsEl.insertBefore(head, resultsEl.firstChild);
+        });
+    }).catch(plain);
+  }
+
+  function plainSearch(text, onPick, idx) {
+    var key = getKey();
+    if (key) return tomtom(text, onPick, key, idx);
+    osmSearch(text, onPick);
+  }
+  // ---------- Google Maps links: share a place from Google Maps, paste the link in a box ----------
+  // Full links carry the place (pin position and/or name). Short links (maps.app.goo.gl) have to be opened first;
+  // a browser may not follow them, so only the Android app does (window.__ybResolve, from its shim).
+  var GLINK = /https?:\/\/(?:maps\.app\.goo\.gl|goo\.gl\/maps|(?:www\.|maps\.)?google\.[a-z.]+\/maps)[^\s"'<>]*/i;
+  function googleLink(t) { var m = String(t).match(GLINK); return m ? m[0] : null; }
+  function googleParse(u) {
+    var dec;
+    try { dec = decodeURIComponent(String(u).replace(/\+/g, ' ')); } catch (e) { dec = String(u).replace(/\+/g, ' '); }
+    var c = dec.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || dec.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) ||
+            dec.match(/[?&](?:q|ll|destination|query)=(-?\d+\.\d+)[, ]+(-?\d+\.\d+)/);
+    var n = dec.match(/\/maps\/place\/([^\/@?]+)/) || dec.match(/[?&](?:q|query|destination)=([^&]+)/);
+    var name = n ? n[1].trim() : '';
+    if (/^-?\d+\.\d+[, ]+-?\d+\.\d+$/.test(name)) name = '';
+    var lat = c ? parseFloat(c[1]) : null, lon = c ? parseFloat(c[2]) : null;
+    if (lat != null && !(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) { lat = null; lon = null; }
+    return { lat: lat, lon: lon, name: name };
+  }
+  function googleSay(t) { autoPickFn = null; resultsEl.innerHTML = ''; var m = document.createElement('div'); m.className = 'msg'; m.textContent = t; resultsEl.appendChild(m); }
+  function googleNameSearch(name, onPick, idx, alive) {
+    var parts = name.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    var tries = [name];
+    if (parts.length > 2) tries.push(parts.slice(1).join(', '));                                   // without the shop name
+    if (parts.length > 2) tries.push(parts.slice(1).join(', ').replace(/^\d+[A-Za-z]?\s+/, ''));   // without the house number
+    var seen = {};
+    tries = tries.filter(function (t) { return t && !seen[t] && (seen[t] = 1); });
+    var i = 0;
+    if (getKey()) return plainSearch(name, onPick, idx);   // TomTom finds a shop by name and address in one go
+    function next() {
+      if (!alive()) return;
+      if (i >= tries.length) return plainSearch(name, onPick, idx);
+      var t = tries[i++];
+      nominatim(t, false).then(function (list) {
+        if (!alive()) return;
+        if (!list.length) return setTimeout(next, 1100);       // free server: 1 a second
+        showResults(list.slice(0, 5), onPick);
+      }).catch(function () { if (alive()) setTimeout(next, 1100); });
+    }
+    next();
+  }
+  function googleSearch(link, onPick, idx) {
+    var alive = newSearch();
+    autoPickFn = onPick;
+    var isShort = !/google\.[a-z.]+\/maps/i.test(link);
+    var get;
+    if (!isShort) get = Promise.resolve(link);
+    else if (window.__ybResolve) get = window.__ybResolve(link);
+    else { googleSay('Short Google links only open in the YB Maps Android app. Paste the place name instead.'); return; }
+    get.then(function (full) {
+      if (!alive()) return;
+      var g = googleParse(full || link);
+      if (g.lat != null) {
+        var r = { display_name: g.name || 'Place from Google Maps', lat: g.lat, lon: g.lon };
+        resultsEl.innerHTML = '';
+        onPick(r);
+        return;
+      }
+      if (!g.name) { googleSay('Could not read a place from that link.'); return; }
+      googleNameSearch(g.name, onPick, idx, alive);
+    }).catch(function () { if (alive()) googleSay('Could not open the link. Check your signal and try again.'); });
+  }
+  function search(text, onPick, idx) {
+    autoPickFn = null;
+    var gl = googleLink(text);
+    if (gl) return googleSearch(gl, onPick, idx);
+    var q = splitAreaQuery(text);
+    if (q && q.plain) return plainSearch(q.plain, onPick, idx);
+    if (q) return areaSearch(text, q, onPick, getKey(), idx);
+    plainSearch(text, onPick, idx);
+  }
+
+  // Tap the sign: moving = one-tap flag for later (no typing while driving); stopped = type the real limit.
+  function flashStatus(t) { setStatus(t); setTimeout(function () { if (!gpsStatus) setStatus(''); }, 2500); }
+  function esc(t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  limitEl.addEventListener('click', function () {
+    if (!isStopped()) {
+      if (!curWay) { flashStatus('No road found here'); return; }
+      var fl = lsGet(FLAGS_KEY, []).filter(function (f) { return f.way !== curWay.id; });
+      fl.push({ way: curWay.id, name: curWay.name, lat: lastLatLng ? lastLatLng.lat : null, lon: lastLatLng ? lastLatLng.lng : null, t: Date.now() });
+      lsSet(FLAGS_KEY, fl);
+      flashStatus('Flagged ' + curWay.name + '. Fix it when you park.');
+      return;
+    }
+    showLimitPanel();
+  });
+  var limPanelOpen = false;
+  function closeLimitPanel() { limPanelOpen = false; if (resultsEl.querySelector('.namer .lim-tag')) resultsEl.innerHTML = ''; }
+  function showLimitPanel() {
+    if (!isStopped()) return;      // typing is locked while moving or when the speed is unknown
+    limPanelOpen = true;
+    editingTrip = true; syncBarMode();
+    resultsEl.innerHTML = '';
+    var box = document.createElement('div');
+    box.className = 'namer';
+    var ov = lsGet(LIMOV_KEY, {}), fl = lsGet(FLAGS_KEY, []);
+    var rows = [];
+    if (curWay && !fl.some(function (f) { return f.way === curWay.id; })) rows.push({ way: curWay.id, name: curWay.name + ' (here)' });
+    fl.slice().reverse().forEach(function (f) { rows.push({ way: f.way, name: f.name, flagged: true }); });
+    var html = '<p class="state lim-tag">Road speed limits (saved on this phone)</p>';
+    if (!rows.length) html += '<p>No roads yet. While driving, tap the sign to flag a road, then fix it here when parked.</p>';
+    rows.forEach(function (r, i) {
+      html += '<div class="srow" style="margin-bottom:8px;align-items:center"><span style="flex:1">' + esc(r.name) + '</span>' +
+        '<input data-i="' + i + '" type="number" inputmode="numeric" min="5" max="130" placeholder="--" style="width:64px;text-align:center" value="' + (ov[r.way] != null ? ov[r.way] : '') + '">' +
+        '<button data-s="' + i + '" type="button">Save</button>' +
+        (ov[r.way] != null ? '<button data-r="' + i + '" type="button" class="btn2">Remove</button>' : '') + '</div>';
+    });
+    box.innerHTML = html;
+    resultsEl.appendChild(box);
+    // re-read the sign only if the changed road is the one under us; if no road can be found, show "?" rather than the removed number
+    function resetSign(way) {
+      if (!curWay || curWay.id !== way) return;
+      limitPend = undefined; currentLimit = undefined;
+      if (lastLatLng && limitCache) pickLimit(lastLatLng.lat, lastLatLng.lng, false);
+      if (currentLimit === undefined) { limitGuess = false; showLimit(null); }
+    }
+    function done() { showLimitPanel(); }
+    box.addEventListener('click', function (e) {
+      var si = e.target.getAttribute && e.target.getAttribute('data-s'), ri = e.target.getAttribute && e.target.getAttribute('data-r');
+      if (!isStopped()) { closeLimitPanel(); return; }
+      if (si != null) {
+        var r = rows[+si], n = parseInt(box.querySelector('input[data-i="' + si + '"]').value, 10);
+        if (!(n >= 5 && n <= 130)) return;
+        var o = lsGet(LIMOV_KEY, {}); o[r.way] = n; lsSet(LIMOV_KEY, o);
+        lsSet(FLAGS_KEY, lsGet(FLAGS_KEY, []).filter(function (f) { return f.way !== r.way; }));
+        resetSign(r.way); done();
+      } else if (ri != null) {
+        var r2 = rows[+ri], o2 = lsGet(LIMOV_KEY, {}); delete o2[r2.way]; lsSet(LIMOV_KEY, o2);
+        resetSign(r2.way); done();
+      }
+    });
+  }
+
+  // Moving settings between two copies of the app (browser app to Android app): they cannot read each other's storage,
+  // so the settings go out as text and come back in. Only 'yb-maps-' keys with text values; the camera list is a cache.
+  function exportSettings() {
+    var o = {};
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf('yb-maps-') === 0 && k !== CAM_KEY) o[k] = localStorage.getItem(k);
+      }
+    } catch (e) {}
+    return JSON.stringify({ ybmaps: 1, data: o });
+  }
+  var IMPORT_RULES = (function () {
+    function prims(o) { var c = {}; Object.keys(o).forEach(function (k) { var v = o[k]; if (typeof v === 'string' ? v.length <= 200 : (typeof v === 'number' ? isFinite(v) : (typeof v === 'boolean' || v === null))) c[k] = v; }); return c; }
+    function num(v) { return typeof v === 'number' && isFinite(v); }
+    function parse(v) { try { return JSON.parse(v); } catch (e) { return null; } }
+    function key(v) { return typeof v === 'string' && /^[A-Za-z0-9_.\-]{8,200}$/.test(v) ? v : null; }
+    function flag(v) { return v === '0' || v === '1' ? v : null; }
+    var r = {};
+    r['yb-maps-tomtom-key'] = key; r['yb-maps-carto-key'] = key;
+    r['yb-maps-muted'] = flag; r['yb-maps-traffic'] = flag; r['yb-maps-headup'] = flag;
+    r['yb-maps-limits'] = function (v) {          // {wayId: km/h}
+      var o = parse(v), c = {};
+      if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+      Object.keys(o).forEach(function (k) { if (/^\d+$/.test(k) && num(o[k])) c[k] = o[k]; });
+      return JSON.stringify(c);
+    };
+    r['yb-maps-flags'] = function (v) {           // [{way, name, lat, lon, t}]
+      var a = parse(v);
+      if (!Array.isArray(a)) return null;
+      return JSON.stringify(a.filter(function (f) { return f && typeof f === 'object' && num(f.way) && typeof f.name === 'string'; }).map(prims));
+    };
+    r['yb-maps-places'] = function (v) {          // [{name, lat, lon, ...}]
+      var a = parse(v);
+      if (!Array.isArray(a)) return null;
+      return JSON.stringify(a.filter(function (p) { return p && typeof p === 'object' && typeof p.name === 'string' && p.name && num(p.lat) && num(p.lon); }).map(prims));
+    };
+    return r;
+  })();
+  function importSettings(text) {       // returns {ok, skipped}, or null if the text is not our settings. Every value is checked: a pasted text must not break the app
+    var obj;
+    try { obj = JSON.parse(String(text || '').trim()); } catch (e) { return null; }
+    if (!obj || obj.ybmaps !== 1 || !obj.data || typeof obj.data !== 'object' || Array.isArray(obj.data)) return null;
+    var ok = 0, skipped = 0, clean = {};
+    Object.keys(obj.data).forEach(function (k) {
+      var rule = Object.prototype.hasOwnProperty.call(IMPORT_RULES, k) ? IMPORT_RULES[k] : null;
+      var v = rule && typeof obj.data[k] === 'string' && obj.data[k].length <= 500000 ? rule(obj.data[k]) : null;
+      if (v == null) skipped++; else clean[k] = v;
+    });
+    var done = [];
+    try {
+      Object.keys(clean).forEach(function (k) { done.push([k, localStorage.getItem(k)]); localStorage.setItem(k, clean[k]); ok++; });
+    } catch (e) {                         // storage full: put back what was changed
+      done.forEach(function (d) { try { if (d[1] == null) localStorage.removeItem(d[0]); else localStorage.setItem(d[0], d[1]); } catch (e2) {} });
+      return { ok: 0, skipped: skipped + Object.keys(clean).length };
+    }
+    return { ok: ok, skipped: skipped };
+  }
+
+  var YB_WEB_VER = 'v21a';   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  function otaWire() {   // Android app (v21)
+    var b = document.getElementById('otabtn'), m = document.getElementById('otamsg');
+    if (!b || !m || !window.__ybOta) return;
+    var offer = null;
+    var why = function (e) { return String((e && e.message) || e || 'unknown').slice(0, 80); };
+    b.addEventListener('click', function () {
+      if (offer) {
+        if (routePts) { m.textContent = 'Clear the route first: the app reloads when it updates.'; return; }
+        b.disabled = true; m.textContent = 'Updating...';
+        window.__ybOta.apply(offer).then(function () { m.textContent = 'Done, reloading...'; },
+          function (e) { b.disabled = false; m.textContent = 'Update failed (' + why(e) + '). Nothing was changed.'; });
+        return;
+      }
+      b.disabled = true; m.textContent = 'Checking...';
+      window.__ybOta.check().then(function (r) {
+        b.disabled = false;
+        if (r.minBinary > r.binary) { m.textContent = 'Update ' + r.ver + ' needs a new APK (it changes the phone part).'; return; }
+        if (r.ver === YB_WEB_VER) { m.textContent = 'Up to date (' + YB_WEB_VER + ').'; return; }
+        offer = r.ver; b.textContent = '\u2B07 Install update ' + r.ver + ' (' + Math.max(1, Math.round(r.bytes / 1024)) + ' KB)';
+        m.textContent = 'Update ' + r.ver + ' is ready. Running ' + YB_WEB_VER + '.';
+      }, function (e) { b.disabled = false; m.textContent = 'Could not check (' + why(e) + '). Is there internet?'; });
+    });
+    var rs = document.getElementById('otareset');
+    if (rs) rs.addEventListener('click', function () {
+      if (routePts) { m.textContent = 'Clear the route first: the app reloads.'; return; }
+      m.textContent = 'Going back to the built-in version...';
+      window.__ybOta.reset().catch(function (e) { m.textContent = 'Reset failed (' + why(e) + ').'; });
+    });
+  }
+  function showSettings() {
+    // tap the cog again to hide the panel
+    if (resultsEl.querySelector('.settings')) { resultsEl.innerHTML = ''; return; }
+    resultsEl.innerHTML = '';
+    var box = document.createElement('div');
+    box.className = 'settings';
+    var has = !!getKey();
+    box.innerHTML =
+      '<p class="state">Business search: ' + (has ? 'ON' : 'OFF') + '</p>' +
+      '<div class="srow"><button id="keytoggle" type="button" class="btn2">🔑 Business search key ▸</button></div>' +
+      '<div id="keypanel" class="hidden">' +
+        '<p>Finds shops and businesses like Google Maps. Get a free key at developer.tomtom.com, then paste it here. It stays on this phone.</p>' +
+        '<div class="srow"><input id="keyin" type="password" placeholder="Paste key" autocomplete="off">' +
+        '<button id="keysave" type="button">Save</button></div>' +
+        (has ? '<div class="srow" style="margin-top:8px"><button id="keyoff" type="button" class="btn2">Turn off and remove key</button></div>' : '') +
+      '</div>' +
+      '<div class="srow" style="margin-top:8px"><button id="styletoggle" type="button" class="btn2">🗺 Map style key (' + (cartoKey() ? 'Voyager ON' : 'OFF') + ') ▸</button></div>' +
+      '<div id="stylepanel" class="hidden">' +
+        '<p>Gives the cleaner CARTO Voyager map. Free key, no account: carto.com/basemaps/apikey. Paste it here. It stays on this phone.</p>' +
+        '<div class="srow"><input id="stylein" type="password" placeholder="Paste CARTO key" autocomplete="off">' +
+        '<button id="stylesave" type="button">Save</button></div>' +
+        (cartoKey() ? '<div class="srow" style="margin-top:8px"><button id="styleoff" type="button" class="btn2">Back to standard map</button></div>' : '') +
+      '</div>' +
+      '<div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
+      '<div class="srow" style="margin-top:8px"><button id="movetoggle" type="button" class="btn2">📦 Move settings to another app ▸</button></div>' +
+      '<div id="movepanel" class="hidden">' +
+        '<p>In the old app tap Copy settings. In the new app paste into the box and tap Import. Your keys, saved places and speed-limit fixes come across. It contains your keys: paste it only into the new app.</p>' +
+        '<div class="srow"><button id="movecopy" type="button">Copy settings</button></div>' +
+        '<textarea id="movebox" rows="3" placeholder="Paste settings here" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>' +
+        '<div class="srow"><button id="moveimport" type="button">Import</button></div>' +
+        '<p id="movemsg" class="state" style="margin-top:8px;font-size:13px"></p>' +
+      '</div>' +
+      '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 52</p>' +
+      (window.__ybOta ? '<div class="srow" style="margin-top:8px"><button id="otabtn" type="button" class="btn2">\u2B07 Check for app update</button></div>' +
+        '<p id="otamsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400">Web files ' + YB_WEB_VER + '</p>' +
+        '<div class="srow" style="margin-top:4px"><button id="otareset" type="button" class="btn2">Back to the built-in version</button></div>' : '');
+    resultsEl.appendChild(box);
+    otaWire();
+    document.getElementById('limpanel').addEventListener('click', showLimitPanel);
+    document.getElementById('movetoggle').addEventListener('click', function () {
+      var open = document.getElementById('movepanel').classList.toggle('hidden') === false;
+      this.textContent = '📦 Move settings to another app ' + (open ? '▾' : '▸');
+    });
+    var moveMsg = function (t) { document.getElementById('movemsg').textContent = t; };   // inside the panel: showNote would close it
+    document.getElementById('movecopy').addEventListener('click', function () {
+      var box = document.getElementById('movebox'), text = exportSettings();
+      box.value = text;
+      var shown = function () { box.focus(); box.select(); moveMsg('Press and hold the box, then Copy.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { moveMsg('Copied. Open the new app and paste it there.'); }, shown);
+      } else {
+        box.focus(); box.select();
+        var ok = false;
+        try { ok = document.execCommand('copy'); } catch (e) {}
+        if (ok) moveMsg('Copied. Open the new app and paste it there.'); else shown();
+      }
+    });
+    var moveSure = false;
+    document.getElementById('movebox').addEventListener('input', function () { moveSure = false; });
+    document.getElementById('moveimport').addEventListener('click', function () {
+      if (lastKmh != null && lastKmh >= 5 && Date.now() - lastFixT < 5000) { moveMsg('Park first. The app restarts after an import.'); return; }
+      var box = document.getElementById('movebox');
+      var has = lsGet(PLACES_KEY, []).length || lsGet(FLAGS_KEY, []).length || Object.keys(lsGet(LIMOV_KEY, {})).length;
+      if (has && !moveSure) { moveSure = true; moveMsg('This replaces the saved places and speed-limit fixes in this app. Tap Import again to confirm.'); return; }
+      var r = importSettings(box.value);
+      if (!r) { moveMsg('That is not settings from YB Maps.'); return; }
+      if (!r.ok) { moveMsg('Nothing was imported (' + r.skipped + ' skipped).'); return; }
+      box.value = '';
+      moveMsg('Imported ' + r.ok + (r.skipped ? ', skipped ' + r.skipped : '') + '. Reloading…');
+      setTimeout(function () { location.reload(); }, 900);
+    });
+    document.getElementById('styletoggle').addEventListener('click', function () { document.getElementById('stylepanel').classList.toggle('hidden'); });
+    document.getElementById('stylesave').addEventListener('click', function () {
+      var v = document.getElementById('stylein').value.trim();
+      if (!v) return;
+      try { localStorage.setItem(CARTO_KEY, v); } catch (e) {}
+      setBase();
+      showNote('Saved. Voyager map is on.', 2500);
+    });
+    var so = document.getElementById('styleoff');
+    if (so) so.addEventListener('click', function () { try { localStorage.removeItem(CARTO_KEY); } catch (e) {} setBase(); resultsEl.innerHTML = ''; });
+    var kp = document.getElementById('keypanel'), kt = document.getElementById('keytoggle');
+    kt.addEventListener('click', function () {
+      var open = kp.classList.toggle('hidden') === false;
+      kt.textContent = '🔑 Business search key ' + (open ? '▾' : '▸');
+    });
+    document.getElementById('keysave').addEventListener('click', function () {
+      var v = document.getElementById('keyin').value.trim();
+      if (!v) return;
+      setKey(v);
+      updateTrafficUi();
+      showNote('Saved. Business search is on.', 2500);
+    });
+    document.getElementById('refresh').addEventListener('click', function () {
+      this.textContent = 'Refreshing…';
+      var done = function () { location.reload(); };
+      var clear = function () {
+        if (!window.caches) return Promise.resolve();
+        return caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k.indexOf('yb-maps-') === 0; }).map(function (k) { return caches.delete(k); })); });
+      };
+      var unreg = (navigator.serviceWorker && navigator.serviceWorker.getRegistrations)
+        ? navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.filter(function (r) { return r.scope === new URL('./', location.href).href; }).map(function (r) { return r.unregister(); })); })
+        : Promise.resolve();
+      unreg.then(clear).then(done, done);
+    });
+    var off = document.getElementById('keyoff');
+    if (off) off.addEventListener('click', function () {
+      setKey('');
+      updateTrafficUi();
+      showNote('Removed. Using free map data.', 2500);
+    });
+  }
+  document.getElementById('cog').addEventListener('click', showSettings);
+  // tapping the map hides the settings panel
+  map.on('click', function () { if (resultsEl.querySelector('.settings')) resultsEl.innerHTML = ''; });
+  map.on('zoomend', function () { drawNames(true); });
+
+  // Press and hold the map to drop a pin: then choose to save it as a place or drive there
+  var pinMarker = null, pinPt = null, pinWasEditing = false;
+  var pinIcon = L.divIcon({ className: 'pin-icon', html: '<div>📍</div>', iconSize: [34, 34], iconAnchor: [17, 32] });
+  function clearPin() { if (pinMarker) { map.removeLayer(pinMarker); pinMarker = null; } pinPt = null; }
+  function closePin(restoreBar) {          // pin and its panel away; a running route is left alone
+    var had = !!pinMarker;
+    clearPin();
+    if (had && resultsEl.querySelector('.pin-panel')) resultsEl.innerHTML = '';
+    if (had && restoreBar) { editingTrip = pinWasEditing; syncBarMode(); }
+  }
+  map.on('contextmenu', function (e) {
+    if (!pinMarker) pinWasEditing = editingTrip;
+    clearPin();
+    pinPt = e.latlng;                       // toPt (the live destination) is only set when Go here is tapped
+    pinMarker = L.marker(e.latlng, { icon: pinIcon, interactive: false, keyboard: false }).addTo(map);
+    editingTrip = true; syncBarMode();      // the choices show in the results area, which is folded while a route shows
+    resultsEl.innerHTML = '';
+    var box = document.createElement('div');
+    box.className = 'namer pin-panel';
+    box.innerHTML =
+      '<p class="state">Dropped pin · ' + e.latlng.lat.toFixed(5) + ', ' + e.latlng.lng.toFixed(5) + '</p>' +
+      '<div class="srow pin-acts"><button id="pin-save" type="button">⭐ Save place</button>' +
+      '<button id="pin-go" type="button">🧭 Go here</button>' +
+      '<button id="pin-x" type="button" class="btn2" aria-label="Cancel">✕</button></div>';
+    resultsEl.appendChild(box);
+    var at = e.latlng;
+    document.getElementById('pin-save').addEventListener('click', function () {
+      showNamePicker(at.lat, at.lng, '', function () { closePin(true); });
+    });
+    document.getElementById('pin-go').addEventListener('click', function () {
+      toPt = at; toEl.value = 'Dropped pin';
+      go();
+    });
+    document.getElementById('pin-x').addEventListener('click', function () { closePin(true); });
+  });
+  toEl.addEventListener('input', function () { closePin(false); });
+
+  // Quick "near me" buttons
+  var NEARBY = [
+    ['⛽ Fuel', 'petrol station'], ['🛒 Shops', 'supermarket'], ['🍔 Food', 'restaurant'],
+    ['🏧 ATM', 'atm'], ['🏥 Hospital', 'hospital'], ['🅿️ Parking', 'parking']
+  ];
+  // ---------- Saved places (Home, Work, favourites) — stored on this phone ----------
+  var PLACES_KEY = 'yb-maps-places';
+  function getPlaces() {
+    try { var l = JSON.parse(localStorage.getItem(PLACES_KEY) || '[]'); return Array.isArray(l) ? l : []; }
+    catch (e) { return []; }
+  }
+  function setPlaces(l) { try { localStorage.setItem(PLACES_KEY, JSON.stringify(l)); } catch (e) {} }
+  function savePlace(name, lat, lon) {
+    var l = getPlaces().filter(function (p) { return p.name.toLowerCase() !== name.toLowerCase(); });
+    l.push({ name: name, lat: lat, lon: lon });
+    setPlaces(l);
+  }
+  function placeSaved(name) {
+    showNote('Saved “' + name + '”. Tap “Where to?” to use it.', 3000);
+  }
+
+  // a short message that later removes only itself, never a newer list or search
+  function showNote(text, ms) {
+    resultsEl.innerHTML = '';
+    var note = document.createElement('div');
+    note.className = 'msg';
+    note.textContent = text;
+    resultsEl.appendChild(note);
+    setTimeout(function () { if (note.parentNode) note.parentNode.removeChild(note); }, ms);
+  }
+
+  // Ask what to call a place, then save it
+  function showNamePicker(lat, lon, hint, onSaved) {
+    resultsEl.innerHTML = '';
+    var box = document.createElement('div');
+    box.className = 'namer';
+    box.innerHTML =
+      '<p class="state">Save this place as:</p>' +
+      '<div class="chips" style="border:0;padding:0 0 8px"></div>' +
+      '<div class="srow"><input id="pname" type="text" placeholder="Name, e.g. Home" autocomplete="off">' +
+      '<button id="psave" type="button">Save</button></div>';
+    resultsEl.appendChild(box);
+    var input = document.getElementById('pname');
+    if (hint) input.value = hint;
+    var chips = box.querySelector('.chips');
+    ['Home', 'Work'].forEach(function (n) {
+      var c = document.createElement('button');
+      c.type = 'button'; c.className = 'chip'; c.textContent = n;
+      c.addEventListener('click', function () { input.value = n; });
+      chips.appendChild(c);
+    });
+    document.getElementById('psave').addEventListener('click', function () {
+      var name = input.value.trim();
+      if (!name) { input.focus(); return; }
+      savePlace(name, lat, lon);
+      if (onSaved) onSaved();
+      placeSaved(name);
+    });
+  }
+
+  document.getElementById('save-place').addEventListener('click', function () {
+    if (!toPt) return;
+    editingTrip = true; syncBarMode();     // the name picker shows in the results area, which is folded while driving
+    showNamePicker(toPt.lat, toPt.lng, '');
+  });
+
+  function showNearbyChips() {
+    if (toEl.value.trim() || routePts) return;
+    resultsEl.innerHTML = '';
+
+    var places = getPlaces();
+    places.forEach(function (p, i) {
+      var d = document.createElement('div');
+      d.className = 'res';
+      var left = document.createElement('span');
+      left.className = 'res-name';
+      var t = document.createElement('b');
+      t.textContent = '⭐ ' + p.name;
+      left.appendChild(t);
+      d.appendChild(left);
+      var right = document.createElement('span');
+      right.className = 'res-right';
+      if (lastLatLng) {
+        var dist = document.createElement('span');
+        dist.className = 'res-dist';
+        dist.textContent = fmtDist(distM(lastLatLng.lat, lastLatLng.lng, p.lat, p.lon));
+        right.appendChild(dist);
+      }
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'saved-del';
+      del.setAttribute('aria-label', 'Remove ' + p.name);
+      del.textContent = '✕';
+      del.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (!confirm('Remove “' + p.name + '”?')) return;
+        var l = getPlaces(); l.splice(i, 1); setPlaces(l);
+        showNearbyChips();
+      });
+      right.appendChild(del);
+      d.appendChild(right);
+      d.addEventListener('click', function () {
+        toPt = L.latLng(p.lat, p.lon);
+        toEl.value = p.name;
+        go();
+      });
+      resultsEl.appendChild(d);
+    });
+
+    var wrap = document.createElement('div');
+    wrap.className = 'chips';
+    NEARBY.forEach(function (n) {
+      var c = document.createElement('button');
+      c.type = 'button';
+      c.className = 'chip';
+      c.textContent = n[0];
+      c.addEventListener('click', function () {
+        toEl.value = n[1];
+        toPt = null;
+        search(n[1], pickTo, 'POI');
+      });
+      wrap.appendChild(c);
+    });
+    var here = document.createElement('button');
+    here.type = 'button';
+    here.className = 'chip';
+    here.textContent = '⭐ Save where I am';
+    here.addEventListener('click', function () {
+      if (!lastLatLng) { flash('Waiting for GPS…', false, 3000); return; }
+      showNamePicker(lastLatLng.lat, lastLatLng.lng, '');
+    });
+    wrap.appendChild(here);
+    resultsEl.appendChild(wrap);
+    if (!places.length) {
+      var hint = document.createElement('div');
+      hint.className = 'msg';
+      hint.textContent = 'No saved places yet. Pick a destination, then tap ⭐ to save it as Home, Work, etc.';
+      resultsEl.appendChild(hint);
+    }
+  }
+
+  // Saved places (favourites) to pick a stop from
+  function showStopPlaces(s) {
+    resultsEl.innerHTML = '';
+    var places = getPlaces();
+    if (!places.length) {
+      var m = document.createElement('div');
+      m.className = 'msg';
+      m.textContent = 'No saved places yet. Type an address, then tap ⭐ on the stop to save it.';
+      resultsEl.appendChild(m);
+      return;
+    }
+    places.forEach(function (p) {
+      var d = document.createElement('div');
+      d.className = 'res';
+      var left = document.createElement('span');
+      left.className = 'res-name';
+      var t = document.createElement('b');
+      t.textContent = '⭐ ' + p.name;
+      left.appendChild(t);
+      d.appendChild(left);
+      if (lastLatLng) {
+        var dist = document.createElement('span');
+        dist.className = 'res-dist';
+        dist.textContent = fmtDist(distM(lastLatLng.lat, lastLatLng.lng, p.lat, p.lon));
+        d.appendChild(dist);
+      }
+      d.addEventListener('click', function () {
+        s.pt = L.latLng(p.lat, p.lon);
+        s.done = false;
+        s.input.value = p.name;
+        resultsEl.innerHTML = '';
+        go();
+      });
+      resultsEl.appendChild(d);
+    });
+  }
+
+  function addStop() {
+    dropUndo();
+    if (stops.length >= MAX_STOPS) { flash('Up to ' + MAX_STOPS + ' stops', true, 3000); return; }
+    var row = document.createElement('div');
+    row.className = 'row stop-row';
+    row.innerHTML =
+      '<span class="stopnum"></span>' +
+      '<input type="text" placeholder="Stop (pickup)" autocomplete="off" enterkeyhint="search">' +
+      '<button type="button" class="icon-btn s-save" aria-label="Save this stop">⭐</button>' +
+      '<button type="button" class="icon-btn s-del" aria-label="Remove this stop">✕</button>';
+    stopsEl.appendChild(row);
+    var s = { row: row, input: row.querySelector('input'), num: row.querySelector('.stopnum'), pt: null, done: false };
+    stops.push(s);
+    renumberStops();
+    s.input.addEventListener('input', function () { s.pt = null; s.done = false; endSearch(); dropUndo(); });
+    s.input.addEventListener('focus', function () { if (!s.input.value.trim()) showStopPlaces(s); });
+    s.input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { s.input.blur(); go(); } });
+    row.querySelector('.s-save').addEventListener('click', function () {
+      if (!s.pt) { flash('Pick the place first, then tap ⭐', true, 3000); return; }
+      showNamePicker(s.pt.lat, s.pt.lng, s.input.value.trim());
+    });
+    row.querySelector('.s-del').addEventListener('click', function () {
+      var i = stops.indexOf(s);
+      if (i >= 0) stops.splice(i, 1);
+      row.remove();
+      renumberStops();
+      drawStopMarkers();
+      resultsEl.innerHTML = '';
+      if (routePts && toPt) go();   // redo the route without it
+    });
+    s.input.focus();
+  }
+  document.getElementById('add-stop').addEventListener('click', addStop);
+
+  function pickTo(r) {
+    toPt = L.latLng(parseFloat(r.lat), parseFloat(r.lon));
+    toEl.value = shortName(r);
+    go();
+  }
+  function pickFrom(r) {
+    fromPt = L.latLng(parseFloat(r.lat), parseFloat(r.lon));
+    fromEl.value = shortName(r);
+    go();
+  }
+
+  function go() {
+    dropUndo();
+    clearPin();
+    unlockSpeech();
+    var fromText = fromEl.value.trim();
+    var toText = toEl.value.trim();
+    if (fromText && fromText !== MY_LOC && !fromPt) return search(fromText, pickFrom);
+    for (var i = 0; i < stops.length; i++) {
+      var st = stops[i], txt = st.input.value.trim();
+      if (txt && !st.pt) {
+        return search(txt, (function (s) {
+          return function (r) {
+            s.pt = L.latLng(parseFloat(r.lat), parseFloat(r.lon));
+            s.done = false;
+            s.input.value = shortName(r);
+            go();
+          };
+        })(st));
+      }
+    }
+    if (!toText) { toEl.focus(); return; }
+    if (!toPt) return search(toText, pickTo);
+    var start = fromPt || lastLatLng;
+    if (!start) { setStatus('Waiting for GPS…'); return; }
+    routeFromGps = !fromPt;
+    drawRoute(start, toPt, false);
+  }
+
+  function useMyLocation() {
+    fromPt = null;
+    fromEl.value = MY_LOC;
+    resultsEl.innerHTML = '';
+    if (toPt) go();
+  }
+  hereEl.addEventListener('click', useMyLocation);
+  fromEl.addEventListener('focus', function () { if (fromEl.value === MY_LOC) fromEl.select(); });
+  fromEl.addEventListener('input', function () { fromPt = null; endSearch(); dropUndo(); });
+  toEl.addEventListener('focus', showNearbyChips);
+  toEl.addEventListener('input', function () { toPt = null; endSearch(); dropUndo(); });
+  goEl.addEventListener('click', go);
+  [fromEl, toEl].forEach(function (el) {
+    el.addEventListener('keydown', function (e) { if (e.key === 'Enter') { el.blur(); go(); } });
+  });
+
+  function fmtDur(s) {
+    var min = Math.round(s / 60);
+    return min >= 60 ? Math.floor(min / 60) + ' h ' + (min % 60) + ' min' : Math.max(1, min) + ' min';
+  }
+  // ---------- Turn-by-turn ----------
+  var navEl = document.getElementById('nav');
+  var navIconEl = document.getElementById('nav-icon');
+  var navDistEl = document.getElementById('nav-dist');
+  var navTextEl = document.getElementById('nav-text');
+  var muteEl = document.getElementById('mute');
+  var MUTE_KEY = 'yb-maps-muted';
+  var muted = false;
+  try { muted = localStorage.getItem(MUTE_KEY) === '1'; } catch (e) {}
+  muteEl.textContent = muted ? '🔇' : '🔊';
+  var steps = null;     // [{type, modifier, name, lat, lon}] ; steps[0] = depart
+  var stepIdx = 1;
+  var said = {};        // which announcements were already spoken for stepIdx
+
+  // One message at a time, so a new one does not cut off the one playing. A turn "now" cannot wait: it
+  // interrupts anything, and an interrupted camera warning or other message is said again afterwards.
+  // A newer turn also interrupts an older turn or "faster route". `text` may be a function, asked when
+  // it is its turn to be spoken (null = no longer true, skip it).
+  function ybd(s) { try { if (window.__ybDbg) window.__ybDbg(s); } catch (e) {} }   // Android app only: voice decisions go to the drive log
+  function sayWaitMs(kind) {     // Android app: with the screen off a turn may wait 3x longer (its words are checked when it is spoken)
+    var w = SAY_WAIT_MS[kind];
+    return document.hidden && (kind === 'turn' || kind === 'now' || kind === 'dest') ? w * 3 : w;
+  }
+  var SAY_RANK = { now: 4, turn: 3, dest: 3, cam: 2, info: 1, route: 0 };
+  // longest wait. A camera warning has none: its function checks the camera is still ahead
+  var SAY_WAIT_MS = { now: 10000, turn: 10000, dest: 10000, cam: Infinity, info: 15000, route: 15000 };
+  var sayQueue = [], sayNow = null;
+  function speak(text, kind) {
+    if (muted || !('speechSynthesis' in window)) return;
+    kind = kind || 'info';
+    ybd('say queued ' + kind + ' hidden=' + document.hidden);
+    var isTurn = kind === 'turn' || kind === 'now';
+    if (isTurn || kind === 'route') {                // only the newest turn / route message matters
+      sayQueue = sayQueue.filter(function (m) { return isTurn ? m.kind !== 'turn' && m.kind !== 'now' : m.kind !== kind; });
+    }
+    sayQueue.push({ kind: kind, text: text, at: Date.now() });
+    if (sayNow) {
+      var old = sayNow.kind;
+      if (Date.now() >= sayNow.deadline) sayDrop();
+      else if (isTurn && (old === 'turn' || old === 'now' || old === 'dest' || old === 'route')) sayDrop();
+      else if (kind === 'now') {                     // say the interrupted one again afterwards
+        sayQueue.push({ kind: old, text: sayNow.text, at: Date.now() });
+        sayDrop();
+      }
+    }
+    sayLater();
+  }
+  // Pick the next message only once everything from the same GPS update (or reroute) has been added, so
+  // nothing starts just to be cut. A promise, not a timer: browsers slow timers down in the background.
+  function sayLater() { Promise.resolve().then(sayNext); }
+  function sayTimer(m, ms) {      // some phones never report the end: move on after a generous guess
+    clearTimeout(m.timer);
+    m.deadline = Date.now() + ms;
+    m.timer = setTimeout(sayDone.bind(null, m), ms);
+  }
+  function sayWatch(m, ms, quiet) {   // no end report: move on once the phone says it has gone quiet
+    m.watch = setTimeout(function () {
+      if (sayNow !== m) return;
+      var s = window.speechSynthesis;
+      var q = s.speaking === false && s.pending === false ? quiet + 1 : 0;
+      if (ms >= 4000 && q >= 3) sayDone(m);        // not in the first 4 s: some voices start late
+      else sayWatch(m, ms + 500, q);
+    }, 500);
+  }
+  function sayDrop() {            // forget the message playing now (sayNext's cancel() silences it)
+    if (sayNow) { clearTimeout(sayNow.timer); clearTimeout(sayNow.watch); }
+    sayNow = null;
+  }
+  function sayDone(m) {
+    if (sayNow !== m) return;
+    ybd('say ended ' + m.kind);
+    sayDrop();
+    sayNext();
+  }
+  function sayNext() {
+    while (!sayNow && !muted && sayQueue.length) {
+      var best = 0;
+      for (var i = 1; i < sayQueue.length; i++) {
+        if (SAY_RANK[sayQueue[i].kind] > SAY_RANK[sayQueue[best].kind]) best = i;
+      }
+      var m = sayQueue.splice(best, 1)[0];
+      if (Date.now() - m.at > sayWaitMs(m.kind)) { ybd('say DROPPED (waited too long) ' + m.kind + ' age=' + (Date.now() - m.at) + 'ms hidden=' + document.hidden); continue; }
+      var words = typeof m.text === 'function' ? m.text() : m.text;
+      if (!words) { ybd('say SKIPPED (no longer true) ' + m.kind + ' hidden=' + document.hidden); continue; }
+      try {
+        var u = new SpeechSynthesisUtterance(words);
+        u.lang = 'en-ZA';
+        u.onend = u.onerror = sayDone.bind(null, m);
+        u.onstart = function (msg, len) {           // the voice can start late: time it from here
+          if (sayNow === msg) sayTimer(msg, 4000 + len * 150);
+        }.bind(null, m, words.length);
+        sayTimer(m, 4000 + words.length * 150);
+        m.u = u;                  // keep a reference, or Chrome may never fire onend
+        sayNow = m;
+        ybd('say ' + m.kind + ': ' + words + ' | hidden=' + document.hidden + ' age=' + (Date.now() - m.at) + 'ms');
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(u);
+        sayWatch(m, 500, 0);
+      } catch (e) { sayDrop(); }
+    }
+  }
+  function hush(kinds) {          // stop and forget these kinds of message (no list = everything)
+    sayQueue = sayQueue.filter(function (m) { return kinds && kinds.indexOf(m.kind) < 0; });
+    if (!kinds || (sayNow && kinds.indexOf(sayNow.kind) >= 0)) {
+      sayDrop();
+      try { window.speechSynthesis.cancel(); } catch (e) {}
+      sayLater();
+    }
+  }
+  function sayAgain() {   // a turn still playing or waiting is about to be dropped: let it be said again (Undo, unmute)
+    var cut = (sayNow ? [sayNow] : []).concat(sayQueue).some(function (m) { return m.kind === 'now' || m.kind === 'turn' || m.kind === 'dest'; });
+    if (cut) { delete said.near; delete said.far; }
+  }
+  function unlockSpeech() {   // phones only allow speech after a tap
+    if (!('speechSynthesis' in window)) return;
+    try { var u = new SpeechSynthesisUtterance(' '); u.volume = 0; window.speechSynthesis.speak(u); } catch (e) {}
+  }
+  muteEl.addEventListener('click', function () {
+    muted = !muted;
+    muteEl.textContent = muted ? '🔇' : '🔊';
+    try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch (e) {}
+    if (muted) { sayAgain(); hush(); }
+    else { unlockSpeech(); speak('Voice on'); }
+  });
+
+  function turnWord(mod) {
+    switch (mod) {
+      case 'left': return 'left';
+      case 'right': return 'right';
+      case 'slight left': return 'slightly left';
+      case 'slight right': return 'slightly right';
+      case 'sharp left': return 'sharp left';
+      case 'sharp right': return 'sharp right';
+      case 'uturn': return 'around';
+      default: return '';
+    }
+  }
+  function turnIcon(st) {
+    if (st.type === 'arrive') return '⚑';
+    if (st.type === 'stop') return '📍';
+    if (st.type === 'roundabout' || st.type === 'rotary' || st.type === 'roundabout turn') return '⟳';
+    switch (st.modifier) {
+      case 'left': return '←';
+      case 'right': return '→';
+      case 'slight left': return '↖';
+      case 'slight right': return '↗';
+      case 'sharp left': return '↰';
+      case 'sharp right': return '↱';
+      case 'uturn': return '↩';
+      default: return '↑';
+    }
+  }
+  // "turn left onto Main Road"
+  function stepPhrase(st) {
+    var onto = st.name ? ' onto ' + st.name : '';
+    var w = turnWord(st.modifier);
+    if (st.type === 'arrive') return 'Your destination';
+    if (st.type === 'stop') return 'Stop at ' + (st.name || 'your stop');
+    if (st.type === 'roundabout' || st.type === 'rotary') {
+      return 'Take the ' + (st.exit ? ordinal(st.exit) + ' exit' : 'exit') + ' at the roundabout' + onto;
+    }
+    if (st.type === 'fork') return 'Keep ' + (w || 'straight') + (st.name ? ' onto ' + st.name : '');
+    if (st.modifier === 'uturn') return 'Make a U-turn';
+    if (st.type === 'continue' || st.type === 'new name' || !w || st.modifier === 'straight') {
+      return 'Continue straight' + onto;
+    }
+    return 'Turn ' + w + onto;
+  }
+  function ordinal(n) {
+    return ['', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh'][n] || (n + 'th');
+  }
+  function fmtDist(m) {
+    if (m >= 1000) return (m / 1000).toFixed(1) + ' km';
+    return (Math.round(m / 10) * 10) + ' m';
+  }
+  function spokenDist(m) {
+    return m >= 1000 ? (m / 1000).toFixed(1) + ' kilometres' : (Math.round(m / 10) * 10) + ' metres';
+  }
+
+  function navStart(rt, noUpdate) {
+    steps = null;
+    drawNames(true);
+    if (!routeFromGps || !rt.legs) { navEl.classList.add('hidden'); document.getElementById('nav-then').classList.add('hidden'); return; }
+    var list = [];
+    rt.legs.forEach(function (leg) {
+      (leg.steps || []).forEach(function (s) {
+        if (!s.maneuver || !s.maneuver.location) return;
+        list.push({
+          type: s.maneuver.type,
+          modifier: s.maneuver.modifier,
+          exit: s.maneuver.exit,
+          name: s.name || '',
+          lat: s.maneuver.location[1],
+          lon: s.maneuver.location[0]
+        });
+      });
+    });
+    // stops: a leg end is a stop, not the destination; later legs need no "depart"
+    list = list.filter(function (s, i) { return !(i > 0 && s.type === 'depart'); });
+    var vi = 0;
+    list.forEach(function (s, i) {
+      if (s.type === 'arrive' && i < list.length - 1) {
+        s.type = 'stop';
+        s.ref = routeViaS[vi] || null;
+        s.name = s.ref ? s.ref.input.value.trim() : '';
+        vi++;
+      }
+    });
+    if (list.length < 2) { navEl.classList.add('hidden'); document.getElementById('nav-then').classList.add('hidden'); return; }
+    steps = list;
+    stepIdx = 1;
+    said = {};
+    navEl.classList.remove('hidden');
+    navRender(null);
+    if (lastLatLng && !noUpdate) navUpdate(lastLatLng.lat, lastLatLng.lng);
+  }
+  function navReset(arrived) {
+    steps = null;
+    drawNames(true);
+    navEl.classList.add('hidden'); document.getElementById('nav-then').classList.add('hidden');
+    if (arrived) {          // on arrival the message playing is left to finish; waiting route news is now old
+      sayQueue = sayQueue.filter(function (m) { return m.kind !== 'route'; });
+      return;
+    }
+    sayAgain();
+    hush(['now', 'turn', 'dest', 'route']);   // a camera warning or "stop reached" carries on
+  }
+  function navRender(d) {
+    var st = steps[stepIdx];
+    navIconEl.textContent = turnIcon(st);
+    navDistEl.textContent = d == null ? '' : (st.type === 'arrive' ? fmtDist(d) : fmtDist(d));
+    navTextEl.textContent = stepPhrase(st);
+    drawNames();
+    var nx = st.type === 'arrive' ? null : steps[stepIdx + 1];
+    var thenEl = document.getElementById('nav-then');
+    thenEl.textContent = nx && nx.type !== 'stop' ? 'Then ' + turnIcon(nx) : '';
+    thenEl.classList.toggle('hidden', !thenEl.textContent);
+  }
+  function navUpdate(lat, lon) {
+    if (!steps || stepIdx >= steps.length) return;
+    var st = steps[stepIdx];
+    var d = distM(lat, lon, st.lat, st.lon);
+    var isLast = st.type === 'arrive';
+    // reached this manoeuvre: move on (a stop also counts as done once we drive past it)
+    var reached = false;
+    if (!isLast) {
+      if (st.type === 'stop') {
+        if (st._min == null || d < st._min) st._min = d;
+        reached = d < 40 || (st._min < 150 && d > st._min + 80);
+      } else {
+        reached = d < 25;
+      }
+    }
+    if (reached) {
+      if (st.type === 'stop' && (d < 40 || st._min < 100)) markStopDone(st.ref);  // drove past but never got close: leave it on the list
+      stepIdx++;
+      said = {};
+      st = steps[stepIdx];
+      d = distM(lat, lon, st.lat, st.lon);
+      isLast = st.type === 'arrive';
+    }
+    navRender(d);
+    if (isLast) {
+      if (d < 120 && !said.far && !muted) { said.far = true; sayStep(st, 'ahead', 'Your destination is ahead'); }
+      return;
+    }
+    var phrase = stepPhrase(st);
+    if (muted) return;
+    if (d < 100 && !said.near) {
+      said.near = said.far = true;
+      sayStep(st, 'near', phrase + ' now');
+    } else if (d < 350 && d >= 100 && !said.far) {
+      said.far = true;
+      sayStep(st, 'far', phrase);
+    }
+  }
+  // A turn message may have to wait, so it is checked (and its distance worked out) when spoken
+  function sayStep(st, when, phrase) {
+    speak(function () {
+      if (!steps || steps[stepIdx] !== st) return null;      // already past it, or the route changed
+      if (when !== 'far') return phrase;
+      var d = distM(lastLatLng.lat, lastLatLng.lng, st.lat, st.lon);
+      if (d < 100) return null;                              // too close now: the "now" message covers it
+      return 'In ' + spokenDist(d) + ', ' + phrase.charAt(0).toLowerCase() + phrase.slice(1);
+    }, when === 'near' ? 'now' : when === 'ahead' ? 'dest' : 'turn');   // 'dest' waits: it never cuts a turn
+  }
+
+  var keepTraffic = false;        // set while a new route replaces the old one (no tile flicker)
+  var keepResults = false;        // set while rerouting: leave an open search or panel alone
+  function clearRoute(arrived) {
+    routeGen++;
+    cancelCheck();
+    if (routeLine && routeLine._extra) map.removeLayer(routeLine._extra);
+    [routeLine, endMarker, startMarker].forEach(function (l) { if (l) map.removeLayer(l); });
+    routeLine = endMarker = startMarker = null;
+    routeOpts = [];
+    routePts = null;
+    offSince = 0;
+    armed = false; fastReset();
+    navReset(arrived === true);
+    tripEl.classList.add('hidden');
+    if (!keepResults) resultsEl.innerHTML = '';
+    if (!keepTraffic) { editingTrip = false; syncBarMode(); updateTrafficUi(); applyRotation(); }
+  }
+
+  var routeCtl = null;
+
+  // Ask the route servers in turn (each gets 10 s). Returns the first good route.
+  function fetchOsrm(a, b, signal, via, hdg) {
+    var pts = [a].concat(via || [], [b]);
+    var tail = pts.map(function (p) { return p.lng + ',' + p.lat; }).join(';') +
+      '?overview=full&geometries=geojson&steps=true';
+    // a reroute says which way the car is going: one entry per point, only the first filled in
+    var dir = hdg == null ? '' : '&bearings=' + hdg + ',60' + new Array(pts.length).join(';');
+    var lastErr = 'no answer';
+    function tryServer(i) {
+      if (i >= OSRM_SERVERS.length) return Promise.reject(new Error(lastErr));
+      var ask = function (extra) { return fetchJson(OSRM_SERVERS[i] + tail + extra, 10000, { signal: signal }); };
+      return ask(dir)
+        .catch(function (err) {   // 400: no road in that direction here. Ask the same server once without it
+          if (!dir || err.status !== 400 || signal.aborted) throw err;
+          return ask('');
+        })
+        .then(function (data) {
+          if (data.code !== 'Ok' || !data.routes || !data.routes.length) {
+            throw new Error(data.code || 'no route');
+          }
+          var r0 = data.routes[0];
+          r0.delay = 0;
+          return r0;
+        })
+        .catch(function (err) {
+          if (signal.aborted) throw err;
+          lastErr = (err && err.name === 'AbortError') ? 'timed out' : (err && err.message) || 'failed';
+          return tryServer(i + 1);
+        });
+    }
+    return tryServer(0);
+  }
+
+  // ---------- TomTom routing: live traffic, fastest route ----------
+  function mapTT(i) {
+    var m = i.maneuver, t = i.instructionType, p = i.point;
+    if (p && (t === 'LOCATION_WAYPOINT' || m === 'WAYPOINT_REACHED')) {
+      return { maneuver: { type: 'arrive', location: [p.longitude, p.latitude] }, name: '' };
+    }
+    if (!p || t === 'DIRECTION_INFO') return null;
+    var ang = i.turnAngleInDecimalDegrees || 0;
+    var side = ang < -10 ? 'left' : ang > 10 ? 'right' : 'straight';
+    var o = { type: 'turn', modifier: 'straight', exit: i.roundaboutExitNumber, location: [p.longitude, p.latitude] };
+    switch (m) {
+      case 'DEPART': o.type = 'depart'; break;
+      case 'ARRIVE': case 'ARRIVE_LEFT': case 'ARRIVE_RIGHT': o.type = 'arrive'; break;
+      case 'TURN_LEFT': o.modifier = 'left'; break;
+      case 'TURN_RIGHT': o.modifier = 'right'; break;
+      case 'SHARP_LEFT': o.modifier = 'sharp left'; break;
+      case 'SHARP_RIGHT': o.modifier = 'sharp right'; break;
+      case 'BEAR_LEFT': o.modifier = 'slight left'; break;
+      case 'BEAR_RIGHT': o.modifier = 'slight right'; break;
+      case 'KEEP_LEFT': o.type = 'fork'; o.modifier = 'left'; break;
+      case 'KEEP_RIGHT': o.type = 'fork'; o.modifier = 'right'; break;
+      case 'MAKE_UTURN': case 'TRY_MAKE_UTURN': o.modifier = 'uturn'; break;
+      case 'ROUNDABOUT_CROSS': case 'ROUNDABOUT_RIGHT': case 'ROUNDABOUT_LEFT': case 'ROUNDABOUT_BACK':
+        o.type = 'roundabout'; o.modifier = side; break;
+      case 'MOTORWAY_EXIT_LEFT': o.type = 'fork'; o.modifier = 'left'; break;
+      case 'MOTORWAY_EXIT_RIGHT': o.type = 'fork'; o.modifier = 'right'; break;
+      case 'ENTER_MOTORWAY': case 'ENTER_FREEWAY': case 'ENTER_HIGHWAY': case 'TAKE_EXIT':
+      case 'ENTRANCE_RAMP': case 'SWITCH_PARALLEL_ROAD': case 'SWITCH_MAIN_ROAD':
+        o.type = 'fork'; o.modifier = side; break;
+      default: return null; // straight on / follow the road: nothing to announce
+    }
+    var name = i.street || (i.roadNumbers && i.roadNumbers[0]) || '';
+    return { maneuver: o, name: name };
+  }
+
+  // TomTom answer -> same shape the OSRM route has, so drawing + voice are shared
+  function fromTomTom(r) {
+    var coords = [];
+    (r.legs || []).forEach(function (l) {
+      (l.points || []).forEach(function (p) { coords.push([p.longitude, p.latitude]); });
+    });
+    var steps = [];
+    ((r.guidance && r.guidance.instructions) || []).forEach(function (i) {
+      var st = mapTT(i);
+      if (st) steps.push(st);
+    });
+    if (coords.length && (!steps.length || steps[0].maneuver.type !== 'depart')) {
+      steps.unshift({ maneuver: { type: 'depart', location: coords[0] }, name: '' });
+    }
+    if (coords.length && steps[steps.length - 1].maneuver.type !== 'arrive') {
+      steps.push({ maneuver: { type: 'arrive', location: coords[coords.length - 1] }, name: '' });
+    }
+    var tsec = [];
+    (r.sections || []).forEach(function (x) {
+      if (x.sectionType === 'TRAFFIC' && x.magnitudeOfDelay > 0) {
+        tsec.push({ s: x.startPointIndex, e: x.endPointIndex, mag: x.magnitudeOfDelay });
+      }
+    });
+    var sm = r.summary || {};
+    return {
+      tsec: tsec,            // jam stretches along the route (TomTom only); [] = flowing
+      geometry: { coordinates: coords },
+      distance: sm.lengthInMeters,
+      duration: sm.travelTimeInSeconds,
+      delay: sm.trafficDelayInSeconds || 0,
+      legs: [{ steps: steps }]
+    };
+  }
+
+  function ttRouteUrl(path, key) {
+    return 'https://api.tomtom.com/routing/1/calculateRoute/' + path +
+      '/json?key=' + encodeURIComponent(key) +
+      '&traffic=true&routeType=fastest&travelMode=car&computeTravelTimeFor=all&sectionType=traffic&instructionsType=text&language=en-GB';
+  }
+  function fetchTomTomRoutes(a, b, signal, key, via, hdg) {
+    via = via || [];
+    var path = [a].concat(via, [b]).map(function (p) { return p.lat + ',' + p.lng; }).join(':');
+    var url = ttRouteUrl(path, key) + '&maxAlternatives=0' + (hdg == null ? '' : '&vehicleHeading=' + hdg);
+    return fetchJson(url, 10000, { signal: signal })
+      .then(function (d) {
+        if (!d.routes || !d.routes.length) throw new Error('no route');
+        return d.routes.map(fromTomTom).filter(function (x) { return x.geometry.coordinates.length > 1; });
+      });
+  }
+
+  // With a TomTom key: the live-traffic fastest route. Otherwise (or if TomTom fails): free OSRM.
+  function fetchRoutes(a, b, signal, via, isReroute, hdg) {
+    var key = getKey();
+    var free = function () { return fetchOsrm(a, b, signal, via, hdg).then(function (r) { return [r]; }); };
+    if (!key || (isReroute && Date.now() < ttRefusedUntil)) return free();
+    return fetchTomTomRoutes(a, b, signal, key, via, hdg).then(function (rs) {
+      if (!rs.length) throw new Error('no route');
+      return rs;
+    }).catch(function (err) {
+      if (signal.aborted) throw err;
+      noteRefusal(err.status);
+      return free();
+    });
+  }
+
+  function flash(text, isError, ms) {
+    setStatus(text, isError);
+    setTimeout(function () { if (statusEl.textContent === text) setStatus(''); }, ms || 6000);
+  }
+
+  // Big banner for warnings, placed under the top bar (sideways: right of the turn banner, see style.css)
+  var warnEl = document.getElementById('warn'), warnTimer = null;
+  function placeWarn() {
+    if (warnEl.classList.contains('hidden')) return;
+    var side = window.matchMedia('(orientation: landscape) and (max-height: 560px)').matches;
+    var under = barEl.getBoundingClientRect().bottom + 8;
+    warnEl.style.top = side ? '' : Math.min(under, window.innerHeight * 0.55) + 'px';
+  }
+  function showWarn(title, sub) {
+    document.getElementById('warn-title').textContent = title;
+    document.getElementById('warn-sub').textContent = sub;
+    warnEl.classList.remove('hidden');
+    placeWarn();
+    clearTimeout(warnTimer);
+    warnTimer = setTimeout(function () { warnEl.classList.add('hidden'); }, 7000);
+  }
+  window.addEventListener('resize', placeWarn);
+
+  function drawTrafficParts(group, latlngs, tsec, from) {
+    tsec.forEach(function (x) {
+      if (x.e <= from) return;
+      var part = latlngs.slice(Math.max(x.s, from), x.e + 1);
+      if (part.length < 2) return;
+      var col = x.mag === 1 ? '#eab308' : x.mag === 2 ? '#f97316' : x.mag === 3 ? '#dc2626' : '#7f1d1d';
+      L.polyline(part, { color: col, weight: 8, opacity: 1 }).addTo(group);
+    });
+  }
+  // the part of the route already driven is not drawn any more
+  var lastTrimIdx = 0;
+  function trimRouteLine() {
+    var ln = routeLine;
+    if (!ln || !ln._ll) return;
+    ln.setLatLngs(ln._ll.slice(routeIdx));
+    if (ln._extra) { ln._extra.clearLayers(); drawTrafficParts(ln._extra, ln._ll, ln._tsec, routeIdx); }
+    lastTrimIdx = routeIdx;
+  }
+  function addRouteLine(rt) {
+    var latlngs = rt.geometry.coordinates.map(function (c) { return [c[1], c[0]]; });
+    // with live traffic: the route is green where it flows, yellow/orange/red where it is slow
+    var live = trafficOn && !!rt.tsec;
+    var line = L.polyline(latlngs, { color: live ? '#16a34a' : '#2563eb', weight: 7, opacity: 0.95, interactive: false });
+    line._ll = latlngs;
+    line._tsec = rt.tsec || [];
+    if (live && rt.tsec.length) {
+      var extra = L.layerGroup();
+      drawTrafficParts(extra, latlngs, rt.tsec, 0);
+      line._extra = extra;
+    }
+    line.addTo(map);
+    if (line._extra) line._extra.addTo(map);
+    return line;
+  }
+
+  function renderRoutes() {
+    if (routeLine) {
+      if (routeLine._extra) map.removeLayer(routeLine._extra);
+      map.removeLayer(routeLine);
+      routeLine = null;
+    }
+    routeLine = addRouteLine(routeOpts[routeSel]);
+    lastTrimIdx = 0;
+    if (routeIdx > 0) trimRouteLine();
+    updateTrafficUi();
+  }
+
+  // Make the chosen route the active one: path for off-route checks, voice steps, trip text
+  function applyRoute(noNavUpdate) {
+    var rt = routeOpts[routeSel];
+    routePts = rt.geometry.coordinates.map(function (c) { return { lat: c[1], lon: c[0] }; });
+    routeCum = [0];
+    for (var k = 1; k < routePts.length; k++) {
+      routeCum.push(routeCum[k - 1] + distM(routePts[k - 1].lat, routePts[k - 1].lon, routePts[k].lat, routePts[k].lon));
+    }
+    routeIdx = 0;
+    tripFrac = 1;
+    armed = false; fastReset(); keptFrom = null;
+    navStart(rt, noNavUpdate);
+    setTripText();
+    tripEl.classList.remove('hidden');
+    syncBarMode();
+    routeBaseAt = Date.now();
+    routeGen++;
+  }
+
+  function spokenDur(sec) {
+    var m = Math.max(1, Math.round(sec / 60)), h = Math.floor(m / 60), r = m % 60;
+    var mins = function (n) { return n + (n === 1 ? ' minute' : ' minutes'); };
+    if (!h) return mins(m);
+    return h + (h === 1 ? ' hour' : ' hours') + (r ? ' ' + mins(r) : '');
+  }
+  // Says that a route was set. "Live traffic" only for a TomTom route (it alone has traffic stretches)
+  function announceRoute(rt) {
+    var words = 'Route set, about ' + spokenDur(rt.duration) + (rt.tsec ? ' with live traffic' : '. No live traffic');
+    flash(words + (routeViaS.length ? '. With stops: no automatic quicker route' : ''), false, 6000);
+    speak(function () { return routeOpts[0] === rt ? words : null; });   // skipped if the route is gone
+  }
+
+  // mode: 'new' (fit map), 'reroute', 'faster' (quicker way), 'blocked' (road closed on the route)
+  function showRoutes(routes, a, b, mode, savedSec, viaS) {
+    routes.sort(function (x, y) { return x.duration - y.duration; });
+    routes = routes.slice(0, 1);          // only the fastest is shown
+    var switched = mode === 'faster' || mode === 'blocked';
+    var hadLive = !!(routeOpts[0] && routeOpts[0].tsec);
+    keepTraffic = true;
+    keepResults = mode !== 'new';
+    clearRoute();
+    keepTraffic = keepResults = false;
+    routeViaS = viaS || [];
+    if (mode === 'new') {
+      leftDest = false; routeStartPt = lastLatLng || a; editingTrip = false;
+      routeInputs = { toText: toEl.value, fromText: fromEl.value, fromPt: fromPt };
+      lastSwitchAt = 0;
+      checkFails = 0; checkWaitUntil = 0;
+      unarmedReroutes = 0; rerouteHoldUntil = 0;
+    }
+    routeOpts = routes;
+    routeSel = 0;
+    endMarker = L.marker(b, { icon: endIcon, interactive: false, keyboard: false }).addTo(map);
+    drawStopMarkers();
+    if (!routeFromGps) {
+      startMarker = L.circleMarker(a, { radius: 8, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }).addTo(map);
+    }
+    routeIdx = 0;
+    renderRoutes();
+    applyRoute(mode !== 'new');
+    if (mode !== 'new' && lastLatLng) {    // the car has moved on while we asked: skip turns already behind it
+      updateProgress(lastLatLng.lat, lastLatLng.lng);
+      skipTurnsBehind(lastLatLng.lat, lastLatLng.lng);
+      if (steps) { navRender(null); navUpdate(lastLatLng.lat, lastLatLng.lng); }
+    }
+    if (mode === 'new') {
+      previewUntil = Date.now() + 8000;      // overview is north-up; turning starts when it ends
+      applyRotation();
+      var bnds = routeLine.getBounds();
+      map.fitBounds(bnds, { padding: [40, 40] });
+      pauseFollowUntil = Date.now() + 8000;
+      resetZoom = true;
+      announceRoute(routeOpts[0]);
+    } else if (switched) {
+      var words = mode === 'blocked' ? 'Road blocked on your route. New route'
+                : 'Quicker route found, about ' + spokenDur(savedSec) + ' quicker';
+      flash(words, false, 15000);
+      speak(words, 'route');
+    } else if (hadLive && !routeOpts[0].tsec) {
+      flash('Rerouted. No live traffic', false, 8000);
+      speak(function () { return routeOpts.length ? 'Rerouted. No live traffic' : null; });   // not after the route is gone
+    } else {
+      flash('Rerouted', false, 2000);
+    }
+  }
+
+  function drawRoute(a, b, isReroute) {
+    if (routing) {
+      if (isReroute) return;          // let the running request finish
+      if (routeCtl) routeCtl.abort(); // a new destination replaces a stuck one
+    }
+    var viaS = viaList();
+    var via = viaS.map(function (s) { return s.pt; });
+    if (!isReroute && !via.length && distM(a.lat, a.lng, b.lat, b.lng) < 40) {
+      flash('You are already here');
+      return;
+    }
+    routing = true;
+    var ctl = new AbortController();
+    routeCtl = ctl;
+    if (!isReroute) setStatus('Finding route…');
+    var hdg = isReroute ? headingNow() : null;
+    fetchRoutes(a, b, ctl.signal, via, isReroute, hdg)
+      .then(function (routes) {
+        if (ctl.signal.aborted) { ybd('route answer dropped (cancelled)'); return; }
+        ybd('route answer in, applying');
+        showRoutes(routes, a, b, isReroute ? 'reroute' : 'new', 0, viaS);
+        ybd('route applied');
+        // the car has turned again since we asked: this route was made for the old direction
+        var h = headingNow();
+        if (hdg != null && h != null && angDiff(h, hdg) > TURNED_AGAIN_DEG) armed = true;
+      })
+      .catch(function (err) {
+        if (ctl.signal.aborted) return;
+        try { ybd('route error ' + String(err && err.stack).split('\n').slice(0, 4).join(' | ')); } catch (e) { }
+        if (isReroute) rerouteHoldUntil = Date.now() + REROUTE_FAIL_MS;
+        flash((isReroute ? 'Reroute failed: ' : 'No route: ') + ((err && err.message) || 'unknown'), true, 7000);
+      })
+      .then(function () { if (routeCtl === ctl) { routing = false; routeCtl = null; } });
+  }
+
+  // ---------- Quicker route while driving (TomTom routes only) ----------
+  // About every minute TomTom is sent the road still to drive. It answers with that road priced with the
+  // traffic now, plus a second route only if it has a better one. In any doubt the current route stays.
+  var CHECK_MS = 60000, SWITCH_COOLDOWN_MS = 240000, SAVE_MIN_S = 120, TURN_CLEAR_M = 400, PARKED_MS = 600000;
+  var checkCtl = null, checkFails = 0, checkWaitUntil = 0, lastSwitchAt = 0, movedPt = null, movedAt = 0;
+  var lastCheck = null;                  // {at, text} shown in Settings
+
+  function cancelCheck() {
+    if (checkCtl) checkCtl.abort();
+    checkCtl = null;
+  }
+  function noteCheck(text) { lastCheck = { at: Date.now(), text: text }; }
+  function trafficCheckText() {
+    var rt = routeOpts[routeSel], off = '';
+    if (!getKey()) off = 'Off without a TomTom key. ';
+    else if (rt && !rt.tsec) off = 'Off for this route (no live traffic). ';
+    else if (rt && viaList().length) off = 'Off while there are stops. ';
+    else if (rt && !routeFromGps) off = 'Off when From is not your location. ';
+    else if (rt && Date.now() < checkWaitUntil) off = 'Waiting after a failure. ';
+    else if (rt && lastSwitchAt && Date.now() - lastSwitchAt < SWITCH_COOLDOWN_MS) off = 'Waiting after a switch. ';
+    var last = lastCheck ? new Date(lastCheck.at).toTimeString().slice(0, 5) + ', ' + lastCheck.text : 'none yet';
+    return 'Quicker route check: ' + off + 'Last check: ' + last;
+  }
+
+  // Closest point on a line. Looks from segment `from`; with `ahead`, stops that many metres on
+  // (so a road driven twice is not matched on the way back). Gives metres off the line and metres along it.
+  function projectOn(pts, cum, lat, lon, from, ahead) {
+    var best = null, k = Math.cos(lat * Math.PI / 180);
+    for (var i = Math.max(0, from); i < pts.length - 1; i++) {
+      var a = pts[i], b = pts[i + 1];
+      var bx = (b.lon - a.lon) * k, by = b.lat - a.lat, len2 = bx * bx + by * by;
+      var t = len2 ? Math.max(0, Math.min(1, ((lon - a.lon) * k * bx + (lat - a.lat) * by) / len2)) : 0;
+      var q = { lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t };
+      var off = distM(lat, lon, q.lat, q.lon);
+      if (!best || off < best.off) best = { off: off, pt: q, seg: i, along: cum[i] + (cum[i + 1] - cum[i]) * t };
+      if (ahead && best.off < 60 && cum[i] - cum[best.seg] > ahead) break;
+    }
+    return best;
+  }
+  function lineOf(coords) {
+    var pts = coords.map(function (c) { return { lat: c[1], lon: c[0] }; }), cum = [0];
+    for (var i = 1; i < pts.length; i++) cum.push(cum[i - 1] + distM(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon));
+    return { pts: pts, cum: cum };
+  }
+  function carOnRoute(lat, lon) { return projectOn(routePts, routeCum, lat, lon, routeIdx - 2, 300); }
+  // how far ahead (or closer) a change must be for the driver to have time: 400 m, or 20 s at this speed
+  function clearM() { return Math.max(TURN_CLEAR_M, (lastKmh || 0) / 3.6 * 20); }
+  function nearTurn(lat, lon) {
+    if (!steps || !steps[stepIdx]) return false;
+    return distM(lat, lon, steps[stepIdx].lat, steps[stepIdx].lon) < clearM();
+  }
+  // after a switch: move past turns that are already behind the car on the new route
+  function skipTurnsBehind(lat, lon) {
+    if (!steps || !routePts) return;
+    var car = projectOn(routePts, routeCum, lat, lon, 0, 300), at = 0;
+    if (!car || car.off > 80) return;
+    for (var j = 1; j < steps.length - 1; j++) {
+      var s = projectOn(routePts, routeCum, steps[j].lat, steps[j].lon, at, 300);
+      if (!s) return;
+      at = s.seg;
+      if (j < stepIdx) continue;
+      if (s.along > car.along - 10 || (steps[j].type === 'stop' && !(steps[j].ref && steps[j].ref.done))) return;   // a stop still to do is only passed by driving
+      stepIdx = j + 1; said = {};
+    }
+  }
+
+  // Is TomTom's answer safe to act on? `req` = what was true when we asked. Returns
+  // {bad: why} (do not trust it), {keep: why} (stay on this route) or {alt, mode, saved}.
+  function judgeCheck(d, req, lat, lon) {
+    var raw = d && d.routes;
+    if (!raw || !raw.length || !raw[0].summary) return { bad: 'empty answer' };
+    var ref = fromTomTom(raw[0]);
+    if (raw[0].summary.deviationDistance != null) return { bad: 'current road missing from answer' };
+    if (!(ref.duration > 0) || !(Math.abs(ref.distance - req.left) <= Math.max(300, req.left * 0.03))) {
+      return { bad: 'current road does not match' };
+    }
+    var rc = ref.geometry.coordinates;
+    if (rc.length < 2) return { bad: 'current road does not match' };
+    var every = Math.max(1, Math.floor(rc.length / 25));
+    for (var i = 0; i < rc.length; i += every) {
+      var p = projectOn(req.pts, req.cum, rc[i][1], rc[i][0], 0);
+      if (!p || p.off > 60) return { bad: 'current road does not match' };
+    }
+    if (raw.length < 2) return { keep: 'no quicker way' };
+    var sm = raw[1].summary || {}, why = sm.planningReason;
+    if (why !== 'Better_Proposal' && why !== 'Blockage') return { keep: 'no quicker way' };
+    var alt = fromTomTom(raw[1]), ac = alt.geometry.coordinates;
+    var guide = raw[1].guidance && raw[1].guidance.instructions;
+    if (!guide || guide.length < 2 || ac.length < 2 || !(alt.duration > 0)) return { bad: 'new route has no directions' };
+    if (!(sm.deviationDistance > 0) || sm.deviationDistance > sm.lengthInMeters - 50) return { bad: 'new route is not different' };
+    var end = ac[ac.length - 1], roadEnd = req.pts[req.pts.length - 1];     // the To pin can be far from any road
+    if (distM(end[1], end[0], roadEnd.lat, roadEnd.lon) > 300) return { bad: 'new route ends elsewhere' };
+    var closed = function (r) {
+      return (r.sections || []).some(function (x) { return x.sectionType === 'TRAFFIC' && x.simpleCategory === 'ROAD_CLOSURE'; });
+    };
+    var saved = ref.duration - alt.duration;       // TomTom leaves closures out of the current road's time
+    var blocked = closed(raw[0]) && !closed(raw[1]);   // TomTom may name either reason when both apply
+    if (!blocked) {
+      if (why === 'Blockage') return { bad: 'road block not confirmed' };
+      if (closed(raw[1])) return { keep: 'new route has a closed road' };
+      if (saved < SAVE_MIN_S) return { keep: 'no way 2 min quicker' };
+    }
+
+    var car = carOnRoute(lat, lon);
+    if (!car || car.off > OFF_ROUTE_M) return { keep: 'held: car is off the route' };
+    var forkIn = sm.deviationDistance - (car.along - req.along);
+    var line = lineOf(ac), onNew = projectOn(line.pts, line.cum, lat, lon, 0, 300);
+    if (forkIn < clearM() || !onNew || onNew.off > 60) return { keep: 'held: too late to turn off' };
+    if (nearTurn(lat, lon)) return { keep: 'held: close to a turn' };
+    return { alt: alt, mode: blocked ? 'blocked' : 'faster', saved: saved };
+  }
+
+  function checkFailed(why, status) {
+    checkFails++;
+    var refused = status === 403 || status === 429;
+    noteRefusal(status);
+    // wait longer after each failure; much longer if TomTom refuses (key or free limit)
+    checkWaitUntil = Date.now() + (refused ? 1800000 : Math.min(600000, CHECK_MS * Math.pow(2, checkFails - 1)));
+    var text = refused ? 'TomTom refused (key or free limit)' : why;
+    noteCheck('failed: ' + text);
+    if ((refused || checkFails % 3 === 0) && !gpsStatus) flash('Quicker route check is failing: ' + text, true, 8000);
+  }
+
+  function trafficRefresh(lat, lon) {
+    var now = Date.now();
+    if (!movedPt || distM(movedPt.lat, movedPt.lon, lat, lon) > 50) { movedPt = { lat: lat, lon: lon }; movedAt = now; }
+    var key = getKey(), rt = routeOpts[routeSel];
+    if (!key || !routePts || !toPt || !routeFromGps || !rt || !rt.tsec) return;   // TomTom routes only
+    if (viaList().length || routing || checkCtl || offSince || fastSince || document.hidden) return;
+    if (now - routeBaseAt < CHECK_MS || now - lastTrafficCheck < CHECK_MS || now < checkWaitUntil) return;
+    if (lastSwitchAt && now - lastSwitchAt < SWITCH_COOLDOWN_MS) return;
+    if (now - movedAt > PARKED_MS) return;                        // parked
+    if (rt.duration * tripFrac < 180) return;                     // nearly there
+    var car = carOnRoute(lat, lon);
+    if (!car || car.off > OFF_ROUTE_M) return;
+    lastTrafficCheck = now;
+    if (navigator.onLine === false) { checkFailed('no internet'); return; }
+    var req = {
+      gen: routeGen, dest: toPt, along: car.along, left: routeCum[routeCum.length - 1] - car.along,
+      pts: [car.pt].concat(routePts.slice(car.seg + 1)), cum: null
+    };
+    req.cum = lineOf(req.pts.map(function (p) { return [p.lon, p.lat]; })).cum;
+    var send = routePts.slice(Math.max(0, car.seg - 1));          // starts a little behind the car
+    var url = ttRouteUrl(car.pt.lat + ',' + car.pt.lon + ':' + toPt.lat + ',' + toPt.lng, key) +
+      '&maxAlternatives=1&alternativeType=betterRoute&reconstructionMode=update&minDeviationTime=60' +
+      '&minDeviationDistance=' + Math.round(Math.max(800, (lastKmh || 0) / 3.6 * 40));
+    var ctl = checkCtl = new AbortController();
+    fetchJson(url, 10000, {
+      method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ supportingPoints: send.map(function (p) { return { latitude: p.lat, longitude: p.lon }; }) })
+    }).then(function (d) {
+      if (checkCtl !== ctl) return;
+      checkCtl = null;
+      // too old, or the destination is being changed
+      if (routeGen !== req.gen || toPt !== req.dest || routing || offSince || fastSince || viaList().length || !lastLatLng) return;
+      var res;
+      try { res = judgeCheck(d, req, lastLatLng.lat, lastLatLng.lng); }
+      catch (e) { res = { bad: 'could not read the answer' }; }
+      if (res.bad) { checkFailed(res.bad); return; }
+      checkFails = 0; checkWaitUntil = 0;
+      if (res.keep) { noteCheck(res.keep); return; }
+      noteCheck(res.mode === 'blocked' ? 'switched: road blocked' : 'switched to a quicker route');
+      lastSwitchAt = Date.now();
+      showRoutes([res.alt], lastLatLng, req.dest, res.mode, res.saved, []);
+    }).catch(function (err) {
+      if (checkCtl !== ctl) return;           // cancelled because the route changed
+      checkCtl = null;
+      checkFailed(err && err.name === 'AbortError' ? 'timed out' : (err && err.message) || 'no answer', err && err.status);
+    });
+  }
+
+  // After Undo: move past any turns driven while the route was cleared (stops are never skipped)
+  function skipPassedSteps() {
+    var k = 0;
+    for (var j = 0; j < steps.length - 1; j++) {
+      var best = k, bestD = Infinity;
+      for (var i = k; i < routePts.length; i++) {      // steps are in route order: first close match onwards
+        var d = distM(steps[j].lat, steps[j].lon, routePts[i].lat, routePts[i].lon);
+        if (d < bestD) { bestD = d; best = i; }
+        if (bestD < 15 && d > bestD + 30) break;
+      }
+      k = best;
+      if (j < stepIdx) continue;
+      if (steps[j].type === 'stop' || k >= routeIdx) return;
+      stepIdx = j + 1; said = {};
+    }
+  }
+
+  // ✕ can be undone for 8 s. The route is kept in memory, so Undo works without signal.
+  var undoEl = document.getElementById('undo'), undoData = null, undoTimer = null;
+  function dropUndo() {
+    undoData = null;
+    clearTimeout(undoTimer);
+    undoEl.classList.add('hidden');
+  }
+  function cancelRouting() {      // a route still being fetched must not come back after ✕
+    if (routeCtl) routeCtl.abort();
+    routeCtl = null; routing = false;
+  }
+  document.getElementById('undo-btn').addEventListener('click', function () {
+    var u = undoData;
+    if (!u) return;
+    dropUndo();
+    cancelRouting();
+    closePin(false);
+    resetStops();
+    resultsEl.innerHTML = '';
+    routeInputs = u.inputs;
+    toPt = u.toPt; toEl.value = u.inputs.toText;
+    fromPt = u.inputs.fromPt; fromEl.value = u.inputs.fromText;
+    u.stops.forEach(function (s) { stopsEl.appendChild(s.row); stops.push(s); });
+    renumberStops();
+    routeFromGps = u.fromGps; routeViaS = u.viaS; leftDest = u.leftDest; routeStartPt = u.startPt;
+    routeOpts = u.opts; routeSel = u.sel; routeIdx = 0; tripFrac = 1;
+    endMarker = L.marker(u.toPt, { icon: endIcon, interactive: false, keyboard: false }).addTo(map);
+    if (u.startAt) {
+      startMarker = L.circleMarker(u.startAt, { radius: 8, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }).addTo(map);
+    }
+    editingTrip = false;
+    drawStopMarkers();
+    renderRoutes();
+    applyRoute(true);
+    routeIdx = u.idx; tripFrac = u.frac;      // carry on from where we were on the route
+    trimRouteLine();
+    setTripText();
+    if (u.steps && steps) {
+      steps = u.steps; stepIdx = u.stepIdx; said = u.said;
+      if (lastLatLng && routeFromGps) {
+        updateProgress(lastLatLng.lat, lastLatLng.lng);
+        skipPassedSteps();
+      }
+      navRender(null);
+      if (lastLatLng) navUpdate(lastLatLng.lat, lastLatLng.lng);
+    }
+    // no reroute here: the chosen route stays; if the car has left it, the normal off-route check reroutes
+    applyRotation();
+  });
+
+  clearEl.addEventListener('click', function () {
+    var keep = routePts && endMarker && routeInputs ? {
+      toPt: endMarker.getLatLng(), inputs: routeInputs, startAt: startMarker ? startMarker.getLatLng() : null,
+      stops: stops.slice(), fromGps: routeFromGps, viaS: routeViaS, leftDest: leftDest, startPt: routeStartPt,
+      opts: routeOpts, sel: routeSel, idx: routeIdx, frac: tripFrac, steps: steps, stepIdx: stepIdx, said: said
+    } : null;
+    cancelRouting();
+    endSearch();
+    setStatus(gpsStatus ? statusEl.textContent : '');
+    clearRoute();
+    closePin(false);
+    resetStops();
+    toPt = null; toEl.value = '';
+    fromPt = null; fromEl.value = MY_LOC;
+    dropUndo();
+    if (keep) {
+      undoData = keep;
+      undoEl.classList.remove('hidden');
+      undoTimer = setTimeout(dropUndo, 8000);
+    }
+  });
+
+  // km and time left shrink as we drive (nearest point ahead of where we last were)
+  function updateProgress(lat, lon) {
+    if (!routePts || !routeCum || routePts.length < 2) return;
+    var best = -1, bestD = Infinity;
+    function scan(from, to, firstMatch) {
+      for (var i = from; i <= to; i++) {
+        var d = distM(lat, lon, routePts[i].lat, routePts[i].lon);
+        if (d < bestD) { bestD = d; best = i; }
+        else if (firstMatch && bestD < 40 && d > bestD + 60) break;   // stop before the same road comes round again
+      }
+    }
+    // nearby first, measured in metres along the route, so one bad fix cannot jump to the same road on the way back
+    var hi = routeIdx;
+    while (hi < routePts.length - 1 && (hi < routeIdx + 2 || routeCum[hi] - routeCum[routeIdx] < 300)) hi++;
+    scan(routeIdx, hi);                                       // forwards first (wins ties)
+    var lo = routeIdx;
+    while (lo > 0 && (lo > routeIdx - 2 || routeCum[routeIdx] - routeCum[lo] < 150)) lo--;
+    if (bestD > 40) scan(lo, routeIdx - 1);
+    if (bestD > 80) scan(0, routePts.length - 1, true);       // after a GPS gap: look at the whole route
+    if (best < 0 || bestD > 200) return;          // off the route: a reroute will reset this
+    routeIdx = best;
+    if (routeIdx - lastTrimIdx >= 3 || routeIdx < lastTrimIdx) trimRouteLine();
+    var total = routeCum[routeCum.length - 1];
+    var frac = total > 0 ? (total - routeCum[best]) / total : 0;
+    if (Math.abs(frac - tripFrac) < 0.0005 && Date.now() - tripTick < 20000) return;
+    tripFrac = frac;
+    tripTick = Date.now();
+    setTripText();
+  }
+  var tripTick = 0;
+  function noteRefusal(status) {   // TomTom refused (key or free limit): reroutes use the free route for a while
+    if (status === 403 || status === 429) ttRefusedUntil = Date.now() + TT_REFUSED_MS;
+  }
+  function fastReset() { awayRun = null; wrongRun = null; fastSince = 0; prevOff = null; agreeN = 0; }
+  // GPS direction is only trusted when the car is clearly moving and the fix is accurate
+  function trustedHeading(c) {
+    return !!c && typeof c.speed === 'number' && c.speed >= FAST_MIN_SPEED &&
+      typeof c.heading === 'number' && c.heading >= 0 && c.heading <= 360 &&
+      typeof c.accuracy === 'number' && c.accuracy >= 0 && c.accuracy <= FAST_ACC_M;
+  }
+  function headingNow() {
+    return trustedFix && Date.now() - trustedFix.at < FAST_FIX_GAP_MS ? Math.round(trustedFix.heading) % 360 : null;
+  }
+  // Compares the car with the route: metres off it, whether it runs along it, and the smallest angle between the
+  // car's direction and the road pieces within 50 m (or the nearest piece, when none is that close)
+  function routeDirection(lat, lon, hdg) {
+    var kx = 111320 * Math.cos(lat * Math.PI / 180), ky = 110540;
+    var p = { lat: lat, lon: lon }, off = Infinity, offDiff = 180, nearDiff = null, agrees = false;
+    for (var i = 0; i < routePts.length - 1; i++) {
+      var a = routePts[i], b = routePts[i + 1];
+      var dx = (b.lon - a.lon) * kx, dy = (b.lat - a.lat) * ky;
+      if (dx * dx + dy * dy < 0.25) continue;          // too short to have a direction
+      var d = distToSegM(p, a, b);
+      var diff = angDiff(hdg, Math.atan2(dx, dy) * 180 / Math.PI);
+      if (d < off) { off = d; offDiff = diff; }
+      if (d <= NEAR_SEG_M && (nearDiff == null || diff < nearDiff)) nearDiff = diff;
+      if (d <= AGREE_M && diff <= AGREE_DEG) agrees = true;
+    }
+    return { off: off, diff: nearDiff == null ? offDiff : nearDiff, agrees: agrees };
+  }
+  // True when the GPS direction shows the car has left the route: moving steadily away at an angle to it,
+  // or driving the wrong way along it
+  function fastCheck(lat, lon, c, stamp) {
+    if (stamp === lastFixStamp) return false;          // the same fix again
+    if (lastFixStamp && stamp - lastFixStamp > FAST_FIX_GAP_MS) fastReset();
+    lastFixStamp = stamp;
+    if (!trustedHeading(c)) { fastReset(); return false; }
+    var r = routeDirection(lat, lon, c.heading);
+    if (r.off === Infinity) { fastReset(); return false; }
+    agreeN = r.agrees ? agreeN + 1 : 0;
+    if (agreeN >= 2) { armed = true; unarmedReroutes = 0; }
+    var was = prevOff;
+    prevOff = r.off;
+    if (!armed || distM(lat, lon, toPt.lat, toPt.lng) <= FAST_DEST_M) { awayRun = null; wrongRun = null; fastSince = 0; return false; }
+    var before = awayRun ? awayRun.last : was;
+    if (r.off > AWAY_M && r.diff > AWAY_DEG && before != null && r.off > before) {
+      if (!awayRun) awayRun = { n: 0, first: r.off };
+      awayRun.n++;
+      awayRun.last = r.off;
+    } else awayRun = null;
+    if (r.diff > WRONG_DEG) {
+      if (!wrongRun) wrongRun = { at: stamp, lat: lat, lon: lon };
+    } else wrongRun = null;
+    fastSince = awayRun || wrongRun ? (fastSince || stamp) : 0;
+    if (awayRun && awayRun.n >= AWAY_FIXES && awayRun.last - awayRun.first >= AWAY_RISE_M) return true;
+    return !!wrongRun && stamp - wrongRun.at >= WRONG_MS && distM(wrongRun.lat, wrongRun.lon, lat, lon) >= WRONG_MOVE_M;
+  }
+  // 100 m driven forward along the route also ends the longer waits (slow traffic or weak GPS gives no heading)
+  function noteKept(lat, lon) {
+    if (!unarmedReroutes) { keptFrom = null; return; }
+    var car = carOnRoute(lat, lon);
+    if (!car || car.off > AGREE_M) { keptFrom = null; return; }
+    if (keptFrom == null || car.along < keptAt - 15 || car.along > keptAt + 60) keptFrom = car.along;
+    keptAt = car.along;
+    if (car.along - keptFrom >= KEPT_M) { unarmedReroutes = 0; keptFrom = null; }
+  }
+  // Time needed since the last attempt. It grows while new routes never reach the car (car park, unmapped road)
+  function rerouteGap(base) {
+    var n = unarmedReroutes;
+    return Math.max(base, n >= 4 ? 60000 : n === 3 ? 40000 : n === 2 ? 20000 : 0);
+  }
+
+  function checkRoute(lat, lon, coords, stamp) {
+    if (!routePts || !toPt) return;
+    // reached the next stop?
+    var nx = viaList()[0];
+    if (nx && routeFromGps && distM(lat, lon, nx.pt.lat, nx.pt.lng) < 50) markStopDone(nx);
+    // arrived: not while stops are still to do (unless nav is already on the final leg)
+    if (distM(lat, lon, toPt.lat, toPt.lng) > 100 || (routeStartPt && distM(lat, lon, routeStartPt.lat, routeStartPt.lng) > 150)) leftDest = true;
+    var onFinal = (leftDest || !routeViaS.length) && (!viaList().length || !steps || (steps[stepIdx] && steps[stepIdx].type === 'arrive'));
+    if (onFinal && distM(lat, lon, toPt.lat, toPt.lng) < 30) {
+      setStatus('You have arrived');
+      setTimeout(function () { setStatus(''); }, 4000);
+      var wasNav = !!steps;
+      cancelRouting();   // a reroute still loading must not bring the route back
+      clearRoute(true);
+      resetStops();
+      if (wasNav) speak('You have arrived');
+      return;
+    }
+    if (!routeFromGps) return; // custom start: no rerouting
+    updateProgress(lat, lon);
+    noteKept(lat, lon);
+    var fast = fastCheck(lat, lon, coords, stamp);
+    var p = { lat: lat, lon: lon }, min = Infinity;
+    for (var i = 0; i < routePts.length - 1; i++) {
+      var d = distToSegM(p, routePts[i], routePts[i + 1]);
+      if (d < min) min = d;
+      if (min < OFF_ROUTE_M) break;
+    }
+    var now = Date.now();
+    var far = false;                       // the plain rule: well off the route for a while
+    if (min > OFF_ROUTE_M) {
+      if (!offSince) offSince = now;
+      else far = now - offSince > OFF_ROUTE_MS;
+    } else { offSince = 0; }
+    if (routing || now < rerouteHoldUntil) return;
+    var since = now - lastReroute;
+    if ((fast && since > rerouteGap(FAST_GAP_MS)) || (far && since > rerouteGap(REROUTE_GAP_MS))) {
+      lastReroute = now;
+      unarmedReroutes++;
+      fastSince = 0; awayRun = null; wrongRun = null;
+      setStatus('Rerouting…');
+      drawRoute(L.latLng(lat, lon), toPt, true);
+    }
+  }
+
+  // ---------- Speed cameras (from OpenStreetMap) ----------
+  var CAM_KEY = 'yb-maps-cams';
+  var CAM_RADIUS_M = 10000, CAM_REFETCH_M = 4000, CAM_WARN_M = 500, CAM_CLEAR_M = 800, CAM_SAME_M = 30;
+  var cams = [], camCenter = null, camBusy = false, camLastTry = 0, camWarned = {};
+  var camSaidAt = 0, CAM_SAY_GAP_MS = 25000;   // Android app (v16)
+  var camLayer = L.layerGroup().addTo(map);
+  var camIcon = L.divIcon({ className: 'cam-icon', html: '<div>📷</div>', iconSize: [28, 28], iconAnchor: [14, 14] });
+
+  function drawCams() {
+    camLayer.clearLayers();
+    cams.forEach(function (c) {
+      L.marker([c.lat, c.lon], { icon: camIcon, interactive: false, keyboard: false }).addTo(camLayer);
+    });
+  }
+  try {
+    var savedCams = JSON.parse(localStorage.getItem(CAM_KEY) || 'null');
+    if (savedCams && savedCams.cams) { cams = savedCams.cams; camCenter = savedCams.center; drawCams(); }
+  } catch (e) {}
+
+  function fetchCams(lat, lon) {
+    var now = Date.now();
+    if (camBusy || now - camLastTry < 30000) return;
+    if (camCenter && distM(camCenter.lat, camCenter.lon, lat, lon) < CAM_REFETCH_M) return;
+    camBusy = true;
+    camLastTry = now;
+    var a = 'around:' + CAM_RADIUS_M + ',' + lat.toFixed(5) + ',' + lon.toFixed(5);
+    var q = '[out:json][timeout:25];(node["highway"="speed_camera"](' + a + ');node["enforcement"="maxspeed"](' + a + '););out;';
+    overpass(q, 15000)
+      .then(function (data) {
+        var seen = {};
+        cams = [];
+        (data.elements || []).forEach(function (e) {
+          if (e.lat == null || seen[e.id]) return;
+          seen[e.id] = 1;
+          cams.push({ id: e.id, lat: e.lat, lon: e.lon, max: parseMaxspeed(e.tags && e.tags.maxspeed) });
+        });
+        camCenter = { lat: lat, lon: lon };
+        try { localStorage.setItem(CAM_KEY, JSON.stringify({ cams: cams, center: camCenter })); } catch (e) {}
+        drawCams();
+      })
+      .catch(function () {})
+      .then(function () { camBusy = false; });
+  }
+
+  function angDiff(a, b) {
+    var d = Math.abs(a - b) % 360;
+    return d > 180 ? 360 - d : d;
+  }
+
+  // The warning may have to wait, so check when it is spoken that the camera is still ahead
+  // Entries within CAM_SAME_M of each other share one warning, said while any of them is still ahead.
+  function sayCam(c, lim) {
+    if (muted) return;
+    var all = (sayNow ? [sayNow] : []).concat(sayQueue);
+    for (var i = 0; i < all.length; i++) {
+      var group = all[i].kind === 'cam' && all[i].text.group;
+      var missed = all[i] === sayNow && !(all[i].text && all[i].text.slow) &&     // already spoken without
+                   lim != null && lastKmh != null && lastKmh > lim + 3;           // "slow down": say it again
+      if (!missed && group && group.some(function (g) { return distM(g.c.lat, g.c.lon, c.lat, c.lon) < CAM_SAME_M; })) {
+        group.push({ c: c, lim: lim });
+        return;
+      }
+    }
+    var words = function () {
+      var me = lastLatLng;
+      var ahead = words.group.filter(function (g) {
+        return distM(me.lat, me.lng, g.c.lat, g.c.lon) <= CAM_CLEAR_M &&
+               angDiff(bearing(me, L.latLng(g.c.lat, g.c.lon)), heading) <= 90;
+      });
+      if (!ahead.length) return null;                       // passed
+      var slow = ahead.some(function (g) { return g.lim != null && lastKmh != null && lastKmh > g.lim + 3; });
+      words.slow = slow;
+      return 'Speed camera ahead' + (slow ? ', slow down' : '');
+    };
+    words.group = [{ c: c, lim: lim }];
+    speak(words, 'cam');
+  }
+  function checkCams(lat, lon, speedMs, kmh) {
+    if (!cams.length) return;
+    var me = L.latLng(lat, lon);
+    var moving = speedMs != null && speedMs >= 3;
+    cams.forEach(function (c) {
+      var d = distM(lat, lon, c.lat, c.lon);
+      if (d > CAM_CLEAR_M) { delete camWarned[c.id]; return; }
+      if (!moving || d > CAM_WARN_M || camWarned[c.id]) return;
+      if (angDiff(bearing(me, L.latLng(c.lat, c.lon)), heading) > 45) return; // not ahead of me
+      camWarned[c.id] = true;
+      var lim = c.max != null ? c.max : currentLimit;
+      var slow = lim != null && kmh != null && kmh > lim + 3;
+      showWarn('Speed camera ahead', (Math.round(d / 50) * 50) + ' m' + (slow ? ' · slow down' : ''));
+      if (Date.now() - camSaidAt < CAM_SAY_GAP_MS) { ybd('cam voice skipped, one said ' + Math.round((Date.now() - camSaidAt) / 1000) + 's ago'); return; }
+      camSaidAt = Date.now();
+      sayCam(c, lim);
+      try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch (e) {}
+    });
+  }
+
+  // ---------- Live traffic overlay (TomTom flow tiles) ----------
+  var TRAFFIC_KEY = 'yb-maps-traffic';
+  var trafficOn = true;
+  try { trafficOn = localStorage.getItem(TRAFFIC_KEY) !== '0'; } catch (e) {}
+  var trafficLayer = null;
+  var trafficBtn = document.getElementById('traffic');
+  function updateTrafficUi() {
+    var key = getKey();
+    trafficBtn.classList.toggle('hidden', !key);
+    trafficBtn.classList.toggle('on', trafficOn && !!key);
+    // road-by-road traffic tiles only when there is no route; with a route the line itself shows traffic
+    var rt = routeOpts[routeSel];
+    var want = !!key && trafficOn && !(rt && rt.tsec);
+    if (trafficLayer && (!want || trafficLayer._ybKey !== key)) { map.removeLayer(trafficLayer); trafficLayer = null; }
+    if (want && !trafficLayer) {
+      trafficLayer = L.tileLayer('https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=' + encodeURIComponent(key), {
+        maxZoom: 19, opacity: 0.85
+      }).addTo(map);
+      trafficLayer._ybKey = key;
+    }
+  }
+  trafficBtn.addEventListener('click', function () {
+    trafficOn = !trafficOn;
+    try { localStorage.setItem(TRAFFIC_KEY, trafficOn ? '1' : '0'); } catch (e) {}
+    updateTrafficUi();
+    if (routeOpts.length) renderRoutes();
+  });
+  updateTrafficUi();
+
+  // Touching the map (drag / pinch) pauses auto-follow for 10 s so the map stops snapping back.
+  var recenterBtn = document.getElementById('recenter');
+  function holdFollow() {
+    pauseFollowUntil = Math.max(pauseFollowUntil, Date.now() + 10000);
+    if (previewUntil > Date.now()) previewUntil = pauseFollowUntil;   // still reading the overview: don't turn it yet
+    recenterBtn.classList.remove('hidden');
+  }
+  var mapBox = map.getContainer();
+  ['touchstart', 'touchmove', 'touchend', 'wheel', 'mousedown'].forEach(function (ev) {
+    mapBox.addEventListener(ev, holdFollow, { passive: true });
+  });
+  recenterBtn.addEventListener('click', function () {
+    pauseFollowUntil = 0;
+    recenterBtn.classList.add('hidden');
+    if (lastLatLng) map.setView(lastLatLng, map.getZoom(), { animate: true });
+  });
+  setInterval(function () { if (Date.now() > pauseFollowUntil) recenterBtn.classList.add('hidden'); }, 1000);
+
+  // ---------- Heading-up map: while driving a route the road ahead is at the top ----------
+  // The map box is made bigger than the screen (so no corners show) and turned with CSS; the arrow's own
+  // rotation then cancels out and it points up. Not used while previewing a route or when north-up is chosen.
+  var HEADUP_KEY = 'yb-maps-headup';   // '1' = turn the map to the driving direction (default: north-up, labels always upright)
+  var northLock = true;
+  try { northLock = localStorage.getItem(HEADUP_KEY) !== '1'; } catch (e) {}
+  var mapEl = document.getElementById('map');
+  var compassEl = document.getElementById('compass');
+  var compassSvg = compassEl.querySelector('svg');
+  var previewUntil = 0;           // route overview showing (north-up) until this time
+  var rotBox = 0;
+  var PIVOT_Y = 0.6;              // arrow sits 60% down the screen (45% sideways) so more road shows ahead
+
+  function wantRot() { return !!(routePts && routeFromGps && lastLatLng && !northLock && Date.now() > previewUntil); }
+  function setRotBox() {
+    var vw = window.innerWidth, vh = window.innerHeight, px = vw / 2, py = vh * (vw > vh ? 0.45 : PIVOT_Y);
+    rotBox = Math.ceil(2 * Math.hypot(Math.max(px, vw - px), Math.max(py, vh - py)));
+    mapEl.style.width = rotBox + 'px';
+    mapEl.style.height = rotBox + 'px';
+    mapEl.style.left = (px - rotBox / 2) + 'px';
+    mapEl.style.top = (py - rotBox / 2) + 'px';
+    mapEl.style.right = 'auto';
+    mapEl.style.bottom = 'auto';
+  }
+  function setMapRot() {
+    mapEl.style.setProperty('--mr', shownHeading);   // markers use it to stay upright
+    mapEl.style.transform = 'rotate(' + (-shownHeading) + 'deg)';
+    compassSvg.style.transform = 'rotate(' + (-shownHeading) + 'deg)';
+  }
+  function applyRotation() {
+    var want = wantRot();
+    compassEl.classList.toggle('hidden', !routePts);
+    compassEl.classList.toggle('on', !northLock);
+    compassEl.setAttribute('aria-pressed', northLock ? 'false' : 'true');
+    document.getElementById('attrib').classList.toggle('hidden', !want);
+    if (want === rotOn) return;
+    var ctr = map.getCenter(), z = map.getZoom();
+    rotOn = want;
+    compassSvg.style.transition = 'none';      // needle jumps, never spins several turns
+    if (want) {
+      setRotBox();
+      setMapRot();
+      void mapEl.offsetWidth;
+      mapEl.classList.add('rot');
+      map.dragging.disable();
+      map.options.touchZoom = 'center';
+      map.options.doubleClickZoom = 'center';
+    } else {
+      mapEl.classList.remove('rot');
+      ['width', 'height', 'left', 'top', 'right', 'bottom', 'transform'].forEach(function (k) { mapEl.style[k] = ''; });
+      mapEl.style.setProperty('--mr', 0);
+      compassSvg.style.transform = '';
+      map.dragging.enable();
+      map.options.touchZoom = true;
+      map.options.doubleClickZoom = true;
+    }
+    void compassSvg.offsetWidth;
+    compassSvg.style.transition = '';
+    map.invalidateSize({ animate: false });
+    map.setView(want && Date.now() > pauseFollowUntil && lastLatLng ? lastLatLng : ctr, z, { animate: false });
+  }
+  compassEl.addEventListener('click', function () {
+    northLock = !northLock;
+    try { localStorage.setItem(HEADUP_KEY, northLock ? '0' : '1'); } catch (e) {}
+    applyRotation();
+  });
+  window.addEventListener('resize', function () {
+    if (!rotOn) return;
+    setRotBox();
+    map.invalidateSize({ animate: false });
+  });
+  // a turned map: Leaflet's own drag and tap maths assume north is up, so pan by hand and un-turn taps
+  var panLast = null;
+  mapEl.addEventListener('touchstart', function (e) {
+    panLast = (rotOn && e.touches.length === 1) ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  }, { passive: true });
+  mapEl.addEventListener('touchmove', function (e) {
+    if (!rotOn || !panLast) return;
+    if (e.touches.length !== 1) { panLast = null; return; }
+    var t = e.touches[0], dx = t.clientX - panLast.x, dy = t.clientY - panLast.y;
+    var a = shownHeading * Math.PI / 180;
+    map.panBy([-(dx * Math.cos(a) - dy * Math.sin(a)), -(dx * Math.sin(a) + dy * Math.cos(a))], { animate: false });
+    panLast = { x: t.clientX, y: t.clientY };
+  }, { passive: true });
+  ['touchend', 'touchcancel'].forEach(function (ev) {
+    mapEl.addEventListener(ev, function () { panLast = null; }, { passive: true });
+  });
+  var origMouseToPoint = map.mouseEventToContainerPoint;
+  map.mouseEventToContainerPoint = function (e) {
+    if (!rotOn) return origMouseToPoint.call(map, e);
+    var r = mapEl.getBoundingClientRect(), a = shownHeading * Math.PI / 180;
+    var dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+    return L.point(dx * Math.cos(a) - dy * Math.sin(a) + rotBox / 2, dx * Math.sin(a) + dy * Math.cos(a) + rotBox / 2);
+  };
+  setInterval(applyRotation, 1000);
+
+  // ---------- GPS ----------
+  var prevPos = null;
+  var firstFix = true;
+
+  var roughLL = null, roughLLAt = 0;
+  function biasLL() { return lastLatLng || (Date.now() - roughLLAt < 600000 ? roughLL : null); }   // search bias only
+  function roughPosition(pos) {   // Android app (v19)
+    var c = pos.coords, rl = L.latLng(c.latitude, c.longitude);
+    ybd('rough position acc=' + Math.round(c.accuracy || 0));
+    roughLL = rl; roughLLAt = Date.now();
+    lastKmh = null; trustedFix = null; fastReset();
+    speedEl.textContent = '--';
+    curWay = null; limitPend = undefined; limitPendN = 0; limitGuess = false;
+    showStreet(null); showLimit(null); closeLimitPanel();
+    if (!marker) {
+      marker = L.marker(rl, { icon: arrowIcon, keyboard: false, interactive: false, zIndexOffset: 1000 }).addTo(map);
+      setHeading(heading);
+      map.setView(rl, 17, { animate: false });
+    } else {
+      marker.setLatLng(rl);
+      if (Date.now() > pauseFollowUntil) map.setView(rl, map.getZoom(), { animate: true });   // never overrides a pan, zoom or route overview
+    }
+    // lastLatLng is NOT set: route start and "save where I am" must only use a real GPS position
+    gpsStatus = true;
+    setStatus('Weak GPS, approximate position');
+  }
+
+  function onPosition(pos) {
+    if (pos.rough) { roughPosition(pos); return; }
+    var c = pos.coords;
+    var latlng = L.latLng(c.latitude, c.longitude);
+
+    // speed: m/s -> km/h
+    var kmh = (c.speed != null && !isNaN(c.speed)) ? Math.round(c.speed * 3.6) : null;
+    speedEl.textContent = kmh == null ? '--' : kmh;
+    lastKmh = kmh; lastFixT = Date.now();
+    if (limPanelOpen && !isStopped()) closeLimitPanel();
+
+    // heading: GPS heading when moving, else bearing from last position, else keep
+    var moving = c.speed != null && c.speed >= HEADING_MIN_SPEED;
+    if (moving && c.heading != null && !isNaN(c.heading)) {
+      setHeading(c.heading);
+    } else if (moving && prevPos && distM(prevPos.lat, prevPos.lng, latlng.lat, latlng.lng) > 3) {
+      setHeading(bearing(prevPos, latlng));
+    }
+    if (moving || !prevPos) prevPos = latlng;
+
+    if (!marker) {
+      marker = L.marker(latlng, { icon: arrowIcon, keyboard: false, interactive: false, zIndexOffset: 1000 }).addTo(map);
+      setHeading(heading);
+    } else {
+      marker.setLatLng(latlng);
+    }
+
+    lastLatLng = latlng;
+    trustedFix = trustedHeading(c) ? { at: Date.now(), heading: c.heading } : null;
+    applyRotation();
+    if (firstFix || Date.now() > pauseFollowUntil) {
+      var z = (firstFix || resetZoom) ? (routePts ? 16 : 17) : map.getZoom();
+      resetZoom = false;
+      map.setView(latlng, z, { animate: !firstFix });
+    }
+    recenterBtn.classList.toggle('hidden', !firstFix && Date.now() > pauseFollowUntil);
+    firstFix = false;
+
+    if (gpsStatus) { gpsStatus = false; setStatus(''); }
+    lookupLimit(c.latitude, c.longitude, moving);
+    fetchCams(c.latitude, c.longitude);
+    checkCams(c.latitude, c.longitude, c.speed, kmh);
+    checkRoute(c.latitude, c.longitude, c, pos.timestamp);
+    trafficRefresh(c.latitude, c.longitude);
+    navUpdate(c.latitude, c.longitude);
+    drawNames();
+    placeWarn();
+  }
+
+  function onError(err) {
+    var msg = err.code === 1 ? 'Location blocked. Allow location for this site.'
+            : err.code === 2 ? 'No GPS signal'
+            : 'GPS timeout, retrying…';
+    lastKmh = null;
+    trustedFix = null; fastReset();
+    gpsStatus = true;
+    speedEl.textContent = '--';                // never leave an old speed or limit on screen
+    curWay = null; limitPend = undefined; limitPendN = 0; limitGuess = false;
+    showStreet(null);
+    showLimit(null);
+    closeLimitPanel();
+    setStatus(msg, err.code === 1);
+  }
+
+  if (!('geolocation' in navigator)) {
+    setStatus('This device has no GPS', true);
+  } else {
+    navigator.geolocation.watchPosition(onPosition, onError, {
+      enableHighAccuracy: true,
+      maximumAge: 1000,
+      timeout: 15000
+    });
+  }
+
+  // ---------- Keep screen awake ----------
+  var wakeLock = null;
+  function requestWake() {
+    if (!('wakeLock' in navigator)) return;
+    navigator.wakeLock.request('screen').then(function (l) {
+      wakeLock = l;
+      l.addEventListener('release', function () { wakeLock = null; });
+    }).catch(function () {});
+  }
+  requestWake();
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && !wakeLock) requestWake();
+  });
+  // some browsers only allow wake lock after a user gesture
+  document.addEventListener('click', function () { if (!wakeLock) requestWake(); });
+  document.addEventListener('touchstart', function () { if (!wakeLock) requestWake(); }, { passive: true });
+
+  // ---------- Service worker ----------
+  // the screen follows the phone (portrait or sideways). Drop any lock an older version set.
+  try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) {}
+  try { if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen(); } catch (e) {}
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('sw.js').catch(function () {});
+    });
+  }
+
+  // Android app (v21): tell the phone this version started fine (else it goes back to the built-in files at the next launch), then look for an update once
+  if (window.__ybOta) setTimeout(function () {
+    try { window.__ybOta.ok().catch(function () {}); } catch (e) {}
+    try {
+      window.__ybOta.check().then(function (r) {
+        if (r && r.ver !== YB_WEB_VER && r.minBinary <= r.binary) { var c = document.getElementById('cog'); if (c) c.setAttribute('data-upd', '1'); ybd('update on offer ' + r.ver); }
+      }, function () {});
+    } catch (e) {}
+  }, 6000);
+  // exposed for tests
+  window.__ybmaps = { onPosition: onPosition, showLimit: showLimit, map: map };
+})();

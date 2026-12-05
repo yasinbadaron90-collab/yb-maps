@@ -1,0 +1,26 @@
+{
+ "ver": "v21a",
+ "minBinary": 27,
+ "files": {
+  "index.html": {
+   "sha": "b1261392fe8802950559b739ee6a25c17ef9a2e96cbb553005e6b51186b9ac72",
+   "size": 3674
+  },
+  "app.js": {
+   "sha": "4ffef900e1a9f0a20fd1f0292942af9905378655eff03d2804755c96042f0285",
+   "size": 147972
+  },
+  "style.css": {
+   "sha": "92ea93bf40758a7a4d097ad058337770ace6dd41f755b89e704c3be622e19f70",
+   "size": 15076
+  },
+  "native-bridge.js": {
+   "sha": "01ed7bad0ad0f598cda21a41217c5be12f27a08e30b00974dfec765e1e489775",
+   "size": 21090
+  },
+  "manifest.webmanifest": {
+   "sha": "bf5b5ae1600aa95296a69646f3b0471b229c9b7ac1a82923abb9c91fcf25078b",
+   "size": 490
+  }
+ }
+}
