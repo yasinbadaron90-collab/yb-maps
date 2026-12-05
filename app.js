@@ -266,24 +266,38 @@
 
   // Ask the OSM data servers in turn; the first good answer wins.
   var ovBadUntil = {};                 // Android app (v17): server index -> time before which it is tried last
-  function overpass(q, perServerMs) {
+  function overpass(q, perServerMs) {   // Android app (v21i): servers are asked one after another 2.5 s apart; the first good answer wins
     var now = Date.now(), order = [], late = [];
     OVERPASS_URLS.forEach(function (u, i) { (now < (ovBadUntil[i] || 0) ? late : order).push(i); });
     order = order.concat(late);
-    function tryAt(n) {
-      if (n >= order.length) return Promise.reject(new Error('OSM data servers busy'));
-      var i = order[n];
-      return fetchJson(OVERPASS_URLS[i], perServerMs, {
-        method: 'POST',
-        body: 'data=' + encodeURIComponent(q),
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
-      }).then(function (d) { ovBadUntil[i] = 0; return d; }, function (e) {
-        ovBadUntil[i] = Date.now() + (e && e.name === 'AbortError' ? 60000 : 300000);   // a slow answer: 1 min; an error page or 5xx: 5 min
-        ybd('overpass server ' + (i + 1) + ' failed: ' + String(e && (e.name + ' ' + e.message)).slice(0, 60) + ' - tried last for ' + (e && e.name === 'AbortError' ? '1' : '5') + ' min');
-        return tryAt(n + 1);
-      });
-    }
-    return tryAt(0);
+    return new Promise(function (resolve, reject) {
+      var n = 0, fails = 0, done = false, ctls = [], timer = null;
+      function launch() {
+        if (done || n >= order.length) return;
+        var i = order[n++], ctl = new AbortController();
+        ctls.push(ctl);
+        fetchJson(OVERPASS_URLS[i], perServerMs, {
+          method: 'POST',
+          body: 'data=' + encodeURIComponent(q),
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          signal: ctl.signal
+        }).then(function (d) {
+          if (done) return;
+          done = true; clearTimeout(timer); ovBadUntil[i] = 0;
+          ctls.forEach(function (c) { if (c !== ctl) c.abort(); });
+          resolve(d);
+        }, function (e) {
+          if (done) return;
+          ovBadUntil[i] = Date.now() + (e && e.name === 'AbortError' ? 60000 : 300000);
+          ybd('overpass server ' + (i + 1) + ' failed: ' + String(e && (e.name + ' ' + e.message)).slice(0, 60));
+          fails++;
+          if (fails >= order.length) { done = true; clearTimeout(timer); reject(new Error('OSM data servers busy')); }
+          else { clearTimeout(timer); launch(); }
+        });
+        if (n < order.length) { clearTimeout(timer); timer = setTimeout(launch, 2500); }
+      }
+      launch();
+    });
   }
 
   // The limits of every road within 500 m are fetched in one go and kept; each GPS fix then just picks the nearest
@@ -1079,7 +1093,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21h', YB_WEB_SEQ = 8;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21i', YB_WEB_SEQ = 9;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
