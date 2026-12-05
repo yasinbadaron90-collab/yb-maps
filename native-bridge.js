@@ -427,10 +427,13 @@
       own('Search', '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>', function () { closeMenu(); if (to) to.focus(); });
       moved('here', 'My location');
       own('Change start', '<path d="M12 21s-6-5.5-6-10a6 6 0 1112 0c0 4.5-6 10-6 10z"/><circle cx="12" cy="11" r="2"/>', function () { closeMenu(); forced = true; bar.classList.remove('fromdef'); if (from) { from.focus(); from.select && from.select(); } });
-      moved('traffic', 'Live traffic');
       moved('compass', 'Map direction');
       moved('cog', 'Settings');
-      body.appendChild(menu); body.appendChild(fab);
+      var col = document.createElement('div'); col.id = 'yb-col';
+      ['traffic', 'recenter'].forEach(function (id) { var e = document.getElementById(id); if (e) col.appendChild(e); });
+      var card = document.querySelector('.card'); if (card) col.appendChild(card);
+      col.appendChild(fab);
+      body.appendChild(menu); body.appendChild(col);
       fab.addEventListener('click', function (e) { e.stopPropagation(); menu.classList.toggle('hidden'); });
       document.addEventListener('click', function (e) { if (!menu.contains(e.target) && e.target !== fab) closeMenu(); });
       menu.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('button')) setTimeout(closeMenu, 50); });

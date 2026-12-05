@@ -396,19 +396,21 @@ html, body {
 :root { --sheet-h: 0px; }
 .bar > .row:first-of-type .icon-btn { display: none; }                 /* My location and Settings live in the menu now */
 #bar.fromdef > .row:first-of-type { display: none; }                 /* "My location" is the default start: one search row */
-#yb-fab { position: fixed; right: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 28px); z-index: 1150; width: 58px; height: 58px; border-radius: 50%; border: 0;
+#yb-col { position: fixed; right: 12px; bottom: calc(var(--sheet-h) + env(safe-area-inset-bottom, 0px) + 28px); z-index: 1150; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+#yb-col > * { pointer-events: auto; }
+#yb-col > .card { pointer-events: none; }
+#yb-col > .traffic-btn, #yb-col > .card { position: static !important; }
+#yb-col .traffic-btn { width: 48px; height: 48px; }
+#yb-fab { position: relative; flex: none; z-index: 1150; width: 48px; height: 48px; border-radius: 50%; border: 0;
   background: #2563eb; color: #fff; display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 24px rgba(37,99,235,.4); padding: 0; }
 #yb-fab[data-upd]::after, #cog[data-upd]::after { content: ''; position: absolute; top: 4px; right: 4px; width: 12px; height: 12px; border-radius: 50%; background: #e5384b; border: 2px solid #fff; }
-#yb-menu { position: fixed; right: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 96px); z-index: 1150; min-width: 224px; background: #fff; border-radius: 22px; padding: 8px; box-shadow: 0 10px 32px rgba(15,23,42,.28); }
+#yb-menu { position: fixed; right: 68px; bottom: calc(var(--sheet-h) + env(safe-area-inset-bottom, 0px) + 28px); z-index: 1150; min-width: 224px; background: #fff; border-radius: 22px; padding: 8px; box-shadow: 0 10px 32px rgba(15,23,42,.28); }
 .yb-mi { display: flex; align-items: center; gap: 12px; padding: 4px 6px; border-radius: 14px; }
 .yb-mi > span { flex: 1; font-size: 16px; font-weight: 600; color: #0f172a; padding: 10px 0; }
 .yb-mi > button, .yb-mi > .traffic-btn { position: static !important; width: 44px; height: 44px; border-radius: 14px; border: 0; background: #eef2f7; color: #334155; box-shadow: none; display: flex; align-items: center; justify-content: center; font-size: 20px; padding: 0; flex: none; }
 .yb-mi:has(> .hidden) { display: none; }
 .yb-mi > #cog { position: relative !important; }
 #yb-menu #cog[data-upd]::after { top: 2px; right: 2px; }
-.card { bottom: calc(env(safe-area-inset-bottom, 0px) + 100px); }
-.recenter-btn { left: auto; right: 80px; bottom: calc(env(safe-area-inset-bottom, 0px) + 28px); }
-.recenter-btn.traffic-btn { width: 52px; height: 52px; }
 .settings .sec { font-size: 12px; font-weight: 700; letter-spacing: .6px; color: #64748b; text-transform: uppercase; margin: 14px 4px 6px; }
 .settings .sec:first-child { margin-top: 4px; }
 .settings .grp { background: #f8fafc; border-radius: 16px; padding: 2px 10px; }
@@ -441,18 +443,16 @@ html, body {
   #bar.driving .warn b { display: inline; font-size: 15px; font-weight: 700; }
   #bar.driving .warn #warn-sub { display: inline; font-size: 15px; font-weight: 700; }
   #bar.driving > .trip { position: static; background: none; box-shadow: none; padding: 0; border-radius: 0; }
-  #bar.driving ~ #yb-fab { bottom: calc(var(--sheet-h) + env(safe-area-inset-bottom, 0px) + 28px); }
-  #bar.driving ~ #yb-menu { bottom: calc(var(--sheet-h) + env(safe-area-inset-bottom, 0px) + 96px); }
-  #bar.driving ~ .card { bottom: calc(var(--sheet-h) + env(safe-area-inset-bottom, 0px) + 100px); }
-  #bar.driving ~ .recenter-btn { bottom: calc(var(--sheet-h) + env(safe-area-inset-bottom, 0px) + 28px); }
   #bar.driving ~ .status { bottom: calc(var(--sheet-h) + env(safe-area-inset-bottom, 0px) + 28px); }
   #bar.driving ~ .attrib { display: none; }
 }
 
 @media (orientation: landscape) and (max-height: 560px) {
-  #bar.driving ~ .recenter-btn { left: auto; right: 80px; bottom: 28px; }
-  #bar.driving > .trip { align-self: flex-start; width: fit-content; padding: 4px 8px; gap: 6px; border-radius: 18px; }
+  #bar.driving ~   #bar.driving > .trip { align-self: flex-start; width: fit-content; padding: 4px 8px; gap: 6px; border-radius: 18px; }
   #bar.driving > .trip button { width: 40px; height: 40px; font-size: 17px; }
   #bar.driving #trip-eta { font-size: 20px; }
   #bar.driving #trip-rest, #bar.driving #trip-late { font-size: 12px; }
+}
+@media (orientation: landscape) and (max-height: 560px) {
+  #yb-col, #yb-menu { bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); }
 }
