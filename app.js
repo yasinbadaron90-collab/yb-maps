@@ -1079,7 +1079,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21g', YB_WEB_SEQ = 7;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21h', YB_WEB_SEQ = 8;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1513,7 +1513,7 @@
     }
     if (!toText) { toEl.focus(); return; }
     if (!toPt) return search(toText, pickTo);
-    var start = fromPt || lastLatLng;
+    var start = fromPt || lastLatLng || roughStart();
     if (!start) { setStatus('Waiting for GPS…'); return; }
     routeFromGps = !fromPt;
     drawRoute(start, toPt, false);
@@ -2821,12 +2821,13 @@
   var prevPos = null;
   var firstFix = true;
 
-  var roughLL = null, roughLLAt = 0;
+  var roughLL = null, roughLLAt = 0, roughAcc = 9999;
+  function roughStart() { return (!lastLatLng && roughLL && Date.now() - roughLLAt < 120000 && roughAcc <= 150) ? roughLL : null; }   // v21h: route can start from a fresh rough fix
   function biasLL() { return lastLatLng || (Date.now() - roughLLAt < 600000 ? roughLL : null); }   // search bias only
   function roughPosition(pos) {   // Android app (v19)
     var c = pos.coords, rl = L.latLng(c.latitude, c.longitude);
     ybd('rough position acc=' + Math.round(c.accuracy || 0));
-    roughLL = rl; roughLLAt = Date.now();
+    roughLL = rl; roughLLAt = Date.now(); roughAcc = c.accuracy || 9999;
     lastKmh = null; trustedFix = null; fastReset();
     speedEl.textContent = '--';
     curWay = null; limitPend = undefined; limitPendN = 0; limitGuess = false;
