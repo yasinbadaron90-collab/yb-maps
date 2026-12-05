@@ -1079,7 +1079,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21a', YB_WEB_SEQ = 1;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21b', YB_WEB_SEQ = 2;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var b = document.getElementById('otabtn'), m = document.getElementById('otamsg');
     if (!b || !m || !window.__ybOta) return;
@@ -1090,7 +1090,7 @@
         if (routePts) { m.textContent = 'Clear the route first: the app reloads when it updates.'; return; }
         b.disabled = true; m.textContent = 'Updating...';
         window.__ybOta.apply(offer).then(function () { m.textContent = 'Done, reloading...'; },
-          function (e) { offer = null; b.disabled = false; b.textContent = '\u2B07 Check for app update'; m.textContent = 'Update failed (' + why(e) + '). Nothing was changed. Tap to check again.'; });
+          function (e) { offer = null; b.disabled = false; b.textContent = '\u2B07 Check for update'; m.textContent = 'Update failed (' + why(e) + '). Nothing was changed. Tap to check again.'; });
         return;
       }
       b.disabled = true; m.textContent = 'Checking...';
@@ -1117,6 +1117,10 @@
     box.className = 'settings';
     var has = !!getKey();
     box.innerHTML =
+      (window.__ybOta ? '<div class="otacard"><div class="otatitle">App update</div>' +
+        '<p id="otamsg" class="otasub">Web files ' + YB_WEB_VER + '</p>' +
+        '<div class="srow"><button id="otabtn" type="button" class="otabtn">\u2B07 Check for update</button></div>' +
+        '<div class="srow"><button id="otareset" type="button" class="otalink">Back to the built-in version</button></div></div>' : '') +
       '<p class="state">Business search: ' + (has ? 'ON' : 'OFF') + '</p>' +
       '<div class="srow"><button id="keytoggle" type="button" class="btn2">🔑 Business search key ▸</button></div>' +
       '<div id="keypanel" class="hidden">' +
@@ -1143,10 +1147,7 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 52</p>' +
-      (window.__ybOta ? '<div class="srow" style="margin-top:8px"><button id="otabtn" type="button" class="btn2">\u2B07 Check for app update</button></div>' +
-        '<p id="otamsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400">Web files ' + YB_WEB_VER + '</p>' +
-        '<div class="srow" style="margin-top:4px"><button id="otareset" type="button" class="btn2">Back to the built-in version</button></div>' : '');
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 52</p>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
