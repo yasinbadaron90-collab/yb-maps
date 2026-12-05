@@ -456,3 +456,7 @@ html, body {
 @media (orientation: landscape) and (max-height: 560px) {
   #yb-col, #yb-menu { bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); }
 }
+@media (orientation: landscape) and (max-height: 560px) {
+  #bar.driving > .trip { justify-content: flex-start; width: fit-content; }
+  #bar.driving #trip-text { flex: none; margin-right: 8px; }
+}
