@@ -832,7 +832,8 @@
   // ---------- Business search key (TomTom), stored on this phone only ----------
   var KEY_NAME = 'yb-maps-tomtom-key';
   function getKey() { try { return localStorage.getItem(KEY_NAME) || ''; } catch (e) { return ''; } }
-  function setKey(v) { checkFails = 0; checkWaitUntil = 0; ttRefusedUntil = 0; try { if (v) localStorage.setItem(KEY_NAME, v); else localStorage.removeItem(KEY_NAME); } catch (e) {} }
+  function setKey(v) { checkFails = 0; checkWaitUntil = 0; ttRefusedUntil = 0; try { if (v) localStorage.setItem(KEY_NAME, v); else { var old = localStorage.getItem(KEY_NAME); try { if (old) localStorage.setItem(KEY_NAME + '-bak', old); } catch (e2) {} localStorage.removeItem(KEY_NAME); } } catch (e) {} }   // v67: a removed key is kept as a backup so one tap brings it back
+  function bakKey() { try { return localStorage.getItem(KEY_NAME + '-bak') || ''; } catch (e) { return ''; } }
 
   function tomtom(text, onPick, key, idx) {
     var alive = newSearch();
@@ -1295,7 +1296,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21v', YB_WEB_SEQ = 22;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21w', YB_WEB_SEQ = 23;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1340,6 +1341,7 @@
         '<button id="otareset" type="button" class="otalink">Back to the built-in version</button></div>' : '') +
       '<div class="sec">Navigation</div><div class="grp">' +
       '<div class="srow"><button id="keytoggle" type="button" class="btn2">🔑 Business search key ▸</button><span class="sw' + (has ? ' on' : '') + '" role="img" aria-label="Business search ' + (has ? 'on' : 'off') + '"></span></div>' +
+      (!has && bakKey() ? '<div class="srow" style="margin-top:8px"><button id="keyrestore" type="button">\u21A9 Put my saved key back</button></div>' : '') +
       '<div id="keypanel" class="hidden">' +
         '<p>Finds shops and businesses like Google Maps. Get a free key at developer.tomtom.com, then paste it here. It stays on this phone.</p>' +
         '<div class="srow"><input id="keyin" type="password" placeholder="Paste key" autocomplete="off">' +
@@ -1365,7 +1367,7 @@
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 66' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 67' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
@@ -1435,11 +1437,20 @@
         : Promise.resolve();
       unreg.then(clear).then(done, done);
     });
-    var off = document.getElementById('keyoff');
-    if (off) off.addEventListener('click', function () {
+    var off = document.getElementById('keyoff'), offArm = 0;
+    if (off) off.addEventListener('click', function () {   // v67: two taps, so a slip does not remove the key
+      if (Date.now() - offArm > 4000) { offArm = Date.now(); off.textContent = 'Tap again to remove the key'; setTimeout(function () { if (off.isConnected) off.textContent = 'Turn off and remove key'; }, 4000); return; }
       setKey('');
       updateTrafficUi();
-      showNote('Removed. Using free map data.', 2500);
+      showNote('Removed. Using free map data. Settings can put it back.', 3500);
+      resultsEl.innerHTML = '';
+    });
+    var rs = document.getElementById('keyrestore');
+    if (rs) rs.addEventListener('click', function () {
+      var b = bakKey(); if (!b) return;
+      setKey(b); updateTrafficUi();
+      showNote('Key is back. Business search and live traffic are on.', 3000);
+      resultsEl.innerHTML = '';
     });
   }
   document.getElementById('cog').addEventListener('click', showSettings);
