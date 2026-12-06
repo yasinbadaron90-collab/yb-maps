@@ -597,6 +597,37 @@
     });
   }
 
+  // v54: a result whose name has the words you typed comes first (any place: "vangate mall", "canal walk", "tyger valley centre").
+  // Generic words (mall, centre, shopping...) may differ between what you type and how the map names the place.
+  // Distance only orders results inside each group. Tier 0: all typed words in the place name. 1: all the non-generic words
+  // in a mall-like name (centre, plaza...). 2: those words in any name or address. 3: the rest.
+  var GENERIC_WORDS = /^(the|mall|centre|center|shopping|plaza|square|complex|market|park|village|junction|crossing|walk|gate|city|town|petrol|station|garage|fuel|filling|service|supermarket|shop|shops|restaurant|takeaway|takeaways|atm|hospital|pharmacy|chemist|police|parking|mosque|masjid|church)$/;
+  function nameWords(t) { return String(t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean); }   // accents dropped, any alphabet kept
+  function nameTier(text, r) {
+    var words = nameWords(text);
+    if (!words.length) return 3;
+    var nm = ' ' + nameWords(String(r.display_name || '').split(',')[0]).join(' ') + ' ';
+    var all = ' ' + nameWords(r.display_name).join(' ') + ' ';
+    function has(h, w) { return h.indexOf(' ' + w + ' ') >= 0 || h.indexOf(' ' + w) >= 0; }
+    var sig = words.filter(function (w) { return !GENERIC_WORDS.test(w); });
+    if (!sig.length) return 0;      // only kind words ("petrol station", "mall"): nothing to rank by name, nearest first
+    var nmJoin = nm.replace(/ /g, ''), sigJoin = sig.join('');
+    var sigInName = sig.every(function (w) { return has(nm, w); }) || (sigJoin.length >= 5 && nmJoin.indexOf(sigJoin) >= 0);   // "tyger valley" = "Tygervalley"
+    if (words.every(function (w) { return has(nm, w); })) return 0;
+    if (sigInName && nameWords(nm).some(function (w) { return w !== 'the' && GENERIC_WORDS.test(w); })) return 1;   // "Vangate Shopping Centre" for "vangate mall"; not "Vangate Drive"
+    if (sigInName || words.every(function (w) { return has(all, w); })) return 2;
+    return 3;
+  }
+  function rankResults(text, list) {
+    list.forEach(function (r, i) { r._tier = nameTier(text, r); r._i = i; });
+    list.sort(function (x, y) {
+      if (x._tier !== y._tier) return x._tier - y._tier;
+      if (x._dist != null && y._dist != null && x._dist !== y._dist) return x._dist - y._dist;
+      return x._i - y._i;      // no distance known: keep the server's own order
+    });
+    return list;
+  }
+
   function nominatim(text, bounded, extra) {
     var url = NOMINATIM + '?format=jsonv2&limit=10&q=' + encodeURIComponent(text) + (extra || '');
     if (lastLatLng) {
@@ -607,7 +638,7 @@
     return fetchJson(url, 8000, { headers: { 'Accept': 'application/json' } });
   }
 
-  // Nearest first. Looks within ~30 km of me, widens if nothing is found.
+  // Looks within ~30 km of me, widens if nothing is found. Order: name match first, then nearest (rankResults).
   function osmSearch(text, onPick, note) {
     var alive = newSearch();
     if (note) {
@@ -630,8 +661,8 @@
           list.forEach(function (r) {
             r._dist = distM(lastLatLng.lat, lastLatLng.lng, parseFloat(r.lat), parseFloat(r.lon));
           });
-          list.sort(function (x, y) { return x._dist - y._dist; });
         }
+        rankResults(text, list);
         showResults(list.slice(0, 8), onPick);
         if (widened && list.length) {
           var n = document.createElement('div');
@@ -691,7 +722,7 @@
             _dist: lastLatLng ? distM(lastLatLng.lat, lastLatLng.lng, la, lo) : null
           });
         });
-        if (lastLatLng) out.sort(function (x, y) { return x._dist - y._dist; });
+        rankResults(text, out);
         showResults(out.slice(0, 8), onPick);
       })
       .catch(function (err) {
@@ -1099,7 +1130,7 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 52</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 54</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('movetoggle').addEventListener('click', function () {
@@ -1278,10 +1309,28 @@
   }
 
   document.getElementById('save-place').addEventListener('click', function () {
-    if (!toPt) return;
+    if (!toPt) { flash(toEl.value.trim() ? 'Pick a result from the list first, then tap ⭐.' : 'No destination to save. Tap Where to? and use “Save where I am”.', false, 4000); return; }
     editingTrip = true; syncBarMode();     // the name picker shows in the results area, which is folded while driving
     showNamePicker(toPt.lat, toPt.lng, '');
   });
+
+  // v54: on arrival the route (and its ⭐) is gone, so offer to save the place right here, unless it is already saved
+  function offerSaveArrived(pt, name) {
+    if (!pt) return;
+    var near = getPlaces().some(function (p) { return distM(p.lat, p.lon, pt.lat, pt.lng) < 60; });
+    if (near) return;
+    resultsEl.innerHTML = '';
+    var box = document.createElement('div');
+    box.className = 'namer';
+    box.innerHTML = '<p class="state">You have arrived. Save this place?</p>' +
+      '<div class="srow"><button id="arr-save" type="button">⭐ Save this place</button>' +
+      '<button id="arr-no" type="button" class="btn2">Not now</button></div>';
+    resultsEl.appendChild(box);
+    document.getElementById('arr-no').addEventListener('click', function () { resultsEl.innerHTML = ''; });
+    document.getElementById('arr-save').addEventListener('click', function () {
+      showNamePicker(pt.lat, pt.lng, String(name || '').split(',')[0].trim());
+    });
+  }
 
   function showNearbyChips() {
     if (toEl.value.trim() || routePts) return;
@@ -1460,7 +1509,7 @@
         })(st));
       }
     }
-    if (!toText) { toEl.focus(); return; }
+    if (!toText) { toEl.focus(); flash('Choose a destination first: type a place, or pick a saved one.', false, 4000); return; }
     if (!toPt) return search(toText, pickTo);
     var start = fromPt || lastLatLng;
     if (!start) { setStatus('Waiting for GPS…'); return; }
@@ -2482,9 +2531,11 @@
       setStatus('You have arrived');
       setTimeout(function () { setStatus(''); }, 4000);
       var wasNav = !!steps;
+      var arrPt = toPt, arrName = toEl.value;
       cancelRouting();   // a reroute still loading must not bring the route back
       clearRoute(true);
       resetStops();
+      offerSaveArrived(arrPt, arrName);
       if (wasNav) speak('You have arrived');
       return;
     }
