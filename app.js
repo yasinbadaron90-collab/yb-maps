@@ -599,7 +599,7 @@
 
   // v54: a result whose name has the words you typed comes first (any place: "vangate mall", "canal walk", "tyger valley centre").
   // Generic words (mall, centre, shopping...) may differ between what you type and how the map names the place.
-  // Distance only orders results inside each group. Tier 0: all typed words in the place name. 1: all the non-generic words
+  // Distance only orders results inside each group (v55: tiers 0 and 1 are ordered by distance plus 1 km per extra name word). Tier 0: all typed words in the place name. 1: all the non-generic words
   // in a mall-like name (centre, plaza...). 2: those words in any name or address. 3: the rest.
   var GENERIC_WORDS = /^(the|mall|centre|center|shopping|plaza|square|complex|market|park|village|junction|crossing|walk|gate|city|town|petrol|station|garage|fuel|filling|service|supermarket|shop|shops|restaurant|takeaway|takeaways|atm|hospital|pharmacy|chemist|police|parking|mosque|masjid|church)$/;
   function nameWords(t) { return String(t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean); }   // accents dropped, any alphabet kept
@@ -618,11 +618,29 @@
     if (sigInName || words.every(function (w) { return has(all, w); })) return 2;
     return 3;
   }
+  // v55: how many words of the place's own name are neither typed nor a mall word ("Dental Studios - Vangate Mall Branch" = 4,
+  // "Vangate Shopping Centre" = 0, "Vangate Mall Pharmacy" = 1). Among name matches the place that IS the thing typed beats the
+  // shops inside it. Each extra word costs 1 km (max 4) in the sort, so a bare-name place 25 km away never beats a branch 1 km away.
+  var MALL_WORDS = /^(the|mall|centre|center|shopping|plaza|square|complex|market|park|village|junction|crossing|walk|gate|city|town)$/;
+  function nameExtra(text, r) {
+    var typed = nameWords(text);
+    if (!typed.some(function (w) { return !GENERIC_WORDS.test(w); })) return 0;      // only kind words: nearest first, as before
+    var typedJoin = typed.join('');
+    return nameWords(String(r.display_name || '').split(',')[0]).filter(function (w) {
+      return typed.indexOf(w) < 0 && !(w.length >= 5 && typedJoin.indexOf(w) >= 0) && !MALL_WORDS.test(w);   // "tygervalley" = typed "tyger valley"
+    }).length;
+  }
   function rankResults(text, list) {
-    list.forEach(function (r, i) { r._tier = nameTier(text, r); r._i = i; });
+    list.forEach(function (r, i) {
+      r._tier = nameTier(text, r); r._i = i;
+      r._grp = r._tier <= 1 ? 0 : r._tier;      // tiers 0 and 1 are one group
+      var dd = isFinite(r._dist) && r._dist != null ? r._dist : 0;
+      r._key = r._grp === 0 ? Math.min(nameExtra(text, r), 4) * 1000 + dd : dd;
+    });
     list.sort(function (x, y) {
+      if (x._grp !== y._grp) return x._grp - y._grp;
+      if (x._key !== y._key) return x._key - y._key;
       if (x._tier !== y._tier) return x._tier - y._tier;
-      if (x._dist != null && y._dist != null && x._dist !== y._dist) return x._dist - y._dist;
       return x._i - y._i;      // no distance known: keep the server's own order
     });
     return list;
@@ -1130,7 +1148,7 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 54</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 55</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('movetoggle').addEventListener('click', function () {
