@@ -87,6 +87,19 @@ A new chat starts with no GitHub access and a fresh workspace. Do this, in order
 
 Keys, passwords and the TomTom key are never committed or pasted. Only Yasin's own repo is touched.
 
+## Starting a new chat (Yasin's standing instructions, 6 Dec 2026)
+- Load the skills the job needs yourself, first, without being asked: `dev-skills-setup` (before any code review, test or patch), `design-skills-setup` (UI), `yb-social-voice` (any post or caption), `remocn-setup` / `remotion-setup` (video). Maps work also follows this file. The project's own docs (`claude/YB_Maps_Android_status.md`, `claude/yb-maps-repo.md`) say where things stand.
+- Do every step yourself: attach the repo with push access, clone, commit, push, publish, verify (section "Publishing from a Claude session"). Only stop for what only Yasin can do (typing a password or key). Never hand him steps.
+- Write everything you do into this file in the same commit.
+
+## Android app (Capacitor wrapper, `yb-maps-android`; status 6 Dec 2026)
+Not in any repo: the source exists only as `YB-Maps-Android-source-vNN.zip` that Yasin keeps and re-attaches (contains `yb-maps-android/`, a web copy `yb-maps-web/` and the debug keystore, same signing key as every earlier APK; a different key means one uninstall). Re-send the zip after every change.
+- **Phone runs** APK v21b (versionCode 28, versionName 2.11.1). Web files arrive by in-app update from the `android-ota` branch: Settings, Update (red dot on the blue menu button). Latest published: **v21j (seq 10)**. Native changes (GPS, Fused, foreground service, voice, notification) need a new APK with a higher versionCode; web-only changes do not.
+- **Layout (v21d-g):** one blue menu button (search, my location, change start, compass, settings), a right column of equal 48 px buttons (live traffic, recenter, km/h, limit, menu), one white bottom sheet while driving (turn, camera line, trip row), the From row hides when the start is My location, Settings in sections (Update, Navigation with Business search switch, Map data, App, Advanced fold), compact landscape trip bar.
+- **v21b** in-app update (NavPlugin `otaCheck`/`otaApply`/`otaReset`/`otaOk`, boot guard in MainActivity). **v21h** Go starts from a fresh rough position (under 2 min, 150 m or better) instead of "Waiting for GPS...". **v21i** Overpass servers are asked 2.5 s apart, first good answer wins (logic-tested with stubs only). **v21j** = web v54: name-match search ranking, save prompt on arrival, empty-Go message (see section 4).
+- **Build and test:** put `<ver> <seq>` in `shim/ota-version.txt`, then `sh scripts/build-www.sh <web copy>` (appends `shim/android.css`, runs `scripts/patch-www.py`, whose replacements must each match exactly once; its "13 changes applied" line is hard-coded, only the exit code counts). Browser test: serve the web copy, Playwright at 390 x 844 with stubbed Nominatim/OSRM and `set_geolocation`; run Python with `-I`.
+- **Open:** "No route: Cannot read properties of null (reading 'lat')" seen twice in drivelog_10, not since (v20b logs `route error <stack>` if it returns); OpenStreetMap credit clipped under the portrait sheet (one CSS line); update notice only as a red dot plus Settings row; v21e-i never reviewed by a separate agent; Overpass servers private.coffee and kumi return error pages, de gives 502, openstreetmap.fr times out about half the time; lock-screen notification refresh after a reroute (HyperOS), music ducking and the Exit button are not confirmed on the phone; v21j not yet tried on the phone (check that a mall ranks first and the arrival prompt shows).
+
 ## Rules
 
 - Separate repo `yb-maps`, public. Commit straight to `main`. No other branches (except `android-ota`, written only by `publish-ota.py`), no pull requests. Do not ask before committing; report what changed.
