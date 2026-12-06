@@ -567,6 +567,7 @@
     document.getElementById('trip-late').textContent = late;
   }
 
+  var stopSaidAt = 0;
   var leftDest = false;           // with stops: only "arrived" once we have moved away from where we started or from the destination
   var routeStartPt = null;
   var routeViaS = [];             // stops this route was built with (legs match these, in order)
@@ -577,6 +578,7 @@
     setTripText();
     var nm = s.input.value.trim();
     flash('Stop reached' + (nm ? ': ' + nm : ''), false, 4000);
+    stopSaidAt = Date.now();
     if (steps) speak('Stop reached' + (nm ? ', ' + nm : ''));
   }
 
@@ -1293,7 +1295,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21t', YB_WEB_SEQ = 20;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21u', YB_WEB_SEQ = 21;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1363,7 +1365,7 @@
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 64' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 65' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
@@ -1805,7 +1807,7 @@
   // longest wait. A camera warning has none: its function checks the camera is still ahead
   var SAY_WAIT_MS = { now: 10000, turn: 10000, dest: 10000, cam: Infinity, info: 15000, route: 15000 };
   var sayQueue = [], sayNow = null;
-  function speak(text, kind) {
+  function speak(text, kind, maxWait) {   // maxWait: say it only if it can start within this many ms, else skip (it is on screen anyway)
     if (muted || !('speechSynthesis' in window)) return;
     kind = kind || 'info';
     ybd('say queued ' + kind + ' hidden=' + document.hidden);
@@ -1813,13 +1815,13 @@
     if (isTurn || kind === 'route') {                // only the newest turn / route message matters
       sayQueue = sayQueue.filter(function (m) { return isTurn ? m.kind !== 'turn' && m.kind !== 'now' : m.kind !== kind; });
     }
-    sayQueue.push({ kind: kind, text: text, at: Date.now() });
+    sayQueue.push({ kind: kind, text: text, at: Date.now(), maxWait: maxWait });
     if (sayNow) {
       var old = sayNow.kind;
       if (Date.now() >= sayNow.deadline) sayDrop();
       else if (isTurn && (old === 'turn' || old === 'now' || old === 'dest' || old === 'route')) sayDrop();
       else if (kind === 'now') {                     // say the interrupted one again afterwards
-        sayQueue.push({ kind: old, text: sayNow.text, at: Date.now() });
+        sayQueue.push({ kind: old, text: sayNow.text, at: Date.now(), maxWait: sayNow.maxWait });
         sayDrop();
       }
     }
@@ -1859,7 +1861,7 @@
         if (SAY_RANK[sayQueue[i].kind] > SAY_RANK[sayQueue[best].kind]) best = i;
       }
       var m = sayQueue.splice(best, 1)[0];
-      if (Date.now() - m.at > sayWaitMs(m.kind)) { ybd('say DROPPED (waited too long) ' + m.kind + ' age=' + (Date.now() - m.at) + 'ms hidden=' + document.hidden); continue; }
+      if (Date.now() - m.at > (m.maxWait || sayWaitMs(m.kind))) { ybd('say DROPPED (waited too long) ' + m.kind + ' age=' + (Date.now() - m.at) + 'ms hidden=' + document.hidden); continue; }
       var words = typeof m.text === 'function' ? m.text() : m.text;
       if (!words) { ybd('say SKIPPED (no longer true) ' + m.kind + ' hidden=' + document.hidden); continue; }
       try {
@@ -2317,7 +2319,8 @@
   function announceRoute(rt) {
     var words = 'Route set, about ' + spokenDur(rt.duration) + (rt.tsec ? ' with live traffic' : '. No live traffic');
     flash(words + (routeViaS.length ? '. With stops: no automatic quicker route' : ''), false, 6000);
-    speak(function () { return routeOpts[0] === rt ? words : null; });   // skipped if the route is gone
+    // v65: "Route set" is background news: skipped if a turn instruction or "Stop reached" (drive log: heard 5-8 s late, 3 times at one stop) holds it up
+    if (Date.now() - stopSaidAt > 15000) speak(function () { return routeOpts[0] === rt ? words : null; }, 'info', 3000);   // also skipped if the route is gone
   }
 
   // mode: 'new' (fit map), 'reroute', 'faster' (quicker way), 'blocked' (road closed on the route)
