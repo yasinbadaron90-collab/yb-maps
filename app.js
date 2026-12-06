@@ -589,10 +589,10 @@
   // v57: Go on a typed name that is clearly ONE place (top result has every typed word in its own name, no extra words, and no other
   // differently named place does too; the same mall listed twice counts as one) starts the route at once. Otherwise the list shows.
   var goAutoText = null;
-  function coreName(r) { return nameWords(String(r.display_name).split(',')[0]).filter(function (w) { return !MALL_WORDS.test(w); }).join(' '); }   // name without mall words: "Vangate Mall" = "Vangate Shopping Centre"
+  function coreName(r) { return nameWords(String(r.display_name).split(',')[0]).filter(function (w) { return !/^(the|mall|centre|center|shopping|complex|plaza)$/.test(w); }).join(' '); }   // name without the words that only mean "mall" (park, square, walk, gate... stay: "Vangate Park" is not "Vangate Mall"): "Vangate Mall" = "Vangate Shopping Centre"
   var ROAD_WORDS = /^(road|rd|street|st|drive|dr|avenue|ave|lane|ln|way|crescent|close|boulevard|blvd|highway|freeway|route|n1|n2|m3|m5|m7)$/;
   function clearWinner(text, list) {
-    if (!list.length || nameTier(text, list[0]) !== 0 || nameExtra(text, list[0]) !== 0) return false;
+    if (!list.length || nameTier(text, list[0]) > 1 || nameExtra(text, list[0]) !== 0) return false;   // tier 1 = "canal walk mall" for "Canal Walk Shopping Centre"
     var typed = nameWords(text), sig = typed.filter(function (w) { return !GENERIC_WORDS.test(w); });
     if (!sig.length) return false;
     var nm = function (r) { return nameWords(String(r.display_name).split(',')[0]); }, topW = nm(list[0]), top = coreName(list[0]);
@@ -602,8 +602,8 @@
     if (t0._dist == null || !isFinite(t0._dist)) return false;                                                       // no position: "nearest" means nothing
     return list.every(function (r) {
       if (r === t0) return true;
-      if (nameTier(text, r) !== 0 || nameExtra(text, r) !== 0) return true;                     // a different kind of match does not compete
-      return coreName(r) === top && distM(tl, tn, parseFloat(r.lat), parseFloat(r.lon)) < 300;   // the same place listed twice
+      if (nameTier(text, r) > 1 || nameExtra(text, r) !== 0) return true;                     // a different kind of match does not compete
+      return coreName(r) === top && distM(tl, tn, parseFloat(r.lat), parseFloat(r.lon)) < 800;   // the same place listed twice
     });
   }
   function showResults(list, onPick) {
@@ -1210,7 +1210,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21n', YB_WEB_SEQ = 14;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21o', YB_WEB_SEQ = 15;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1280,7 +1280,7 @@
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 58' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 59' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
