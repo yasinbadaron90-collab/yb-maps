@@ -1295,7 +1295,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21u', YB_WEB_SEQ = 21;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21v', YB_WEB_SEQ = 22;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1365,7 +1365,7 @@
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 65' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 66' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
@@ -2205,6 +2205,7 @@
       });
   }
 
+  var ttRouteErr = '';   // why the last TomTom route did not come (shown with "No live traffic"), '' = fine or no key
   // With a TomTom key: the live-traffic fastest route. Otherwise (or if TomTom fails): free OSRM.
   function fetchRoutes(a, b, signal, via, isReroute, hdg) {
     var key = getKey();
@@ -2213,9 +2214,11 @@
     return fetchTomTomRoutes(a, b, signal, key, via, hdg).then(function (rs) {
       if (!rs.length) throw new Error('no route');
       return rs;
-    }).catch(function (err) {
+    }).then(function (rs) { ttRouteErr = ''; return rs; }, function (err) {
       if (signal.aborted) throw err;
       noteRefusal(err.status);
+      ttRouteErr = err.status ? 'TomTom said ' + err.status : (err.name === 'AbortError' ? 'TomTom timed out' : (String(err.message) === 'no route' ? 'TomTom found no route' : 'TomTom did not answer'));
+      try { if (typeof ybd === 'function') ybd('tomtom route failed: ' + (err.status || '') + ' ' + String(err.message || err).slice(0, 80)); } catch (e) {}
       return free();
     });
   }
@@ -2318,7 +2321,8 @@
   // Says that a route was set. "Live traffic" only for a TomTom route (it alone has traffic stretches)
   function announceRoute(rt) {
     var words = 'Route set, about ' + spokenDur(rt.duration) + (rt.tsec ? ' with live traffic' : '. No live traffic');
-    flash(words + (routeViaS.length ? '. With stops: no automatic quicker route' : ''), false, 6000);
+    var why = rt.tsec ? '' : (!getKey() ? ' (no TomTom key saved)' : (ttRouteErr ? ' (' + ttRouteErr + ')' : ''));   // v66: say why there is no live traffic
+    flash(words + why + (routeViaS.length ? '. With stops: no automatic quicker route' : ''), false, 6000);
     // v65: "Route set" is background news: skipped if a turn instruction or "Stop reached" (drive log: heard 5-8 s late, 3 times at one stop) holds it up
     if (Date.now() - stopSaidAt > 15000) speak(function () { return routeOpts[0] === rt ? words : null; }, 'info', 3000);   // also skipped if the route is gone
   }
