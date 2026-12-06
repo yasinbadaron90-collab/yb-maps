@@ -29,7 +29,8 @@
   // ---------- network while the screen is off ----------
   // v13 drive log: a reroute started with the screen off took 111 s and failed "timed out" only after the phone was
   // unlocked, so a hidden page holds its timers (and with them every request's time limit) back. While the page is
-  // hidden, data requests are made by the phone itself (YBNav.http) with a hard limit of 10 s (15 s for Overpass).
+  // hidden, data requests are made by the phone itself (YBNav.http) with a hard limit of 10 s (15 s for Overpass,
+  // 40 s for the roads-along-the-route request of web v68).
   // Visible page: the normal browser fetch, unchanged. The page's own abort (cancel a route) still works.
   var origFetch = window.fetch, netN = 0, pendingNet = {};
   var loadTag = Date.now().toString(36) + '-';   // a late answer from before a page reload never matches a new request
@@ -102,7 +103,7 @@
         pendingNet[rid] = got;
         P.http({
           url: url, method: o.method || 'GET', body: o.body == null ? undefined : o.body,
-          headers: netHeaders(o.headers), timeoutMs: /overpass/i.test(host) ? 15000 : 10000, rid: rid
+          headers: netHeaders(o.headers), timeoutMs: /overpass/i.test(host) ? (/around%3A60%2C/.test(String(o.body || '')) ? 40000 : 15000) : 10000, rid: rid
         }).then(function (r) { got(r, 'call'); }, function (e) { got({ error: String(e && e.message || e) }, 'call'); });
       });
     };
@@ -130,7 +131,7 @@
   // The WebView can lose its localStorage (app killed, storage cleared). So every 'yb-maps-' value is also copied
   // to the phone's own storage (YBStore / YBNav.setStore) and put back at start if it is missing.
   // BEGIN store
-  var STORE_SKIP = { 'yb-maps-cams': 1 };   // the camera list is a cache
+  var STORE_SKIP = { 'yb-maps-cams': 1, 'yb-maps-roads': 1 };   // caches (camera list; v21x: roads along recent routes, up to 2.5 MB)
   function storeSnapshot() {
     var o = {};
     try {

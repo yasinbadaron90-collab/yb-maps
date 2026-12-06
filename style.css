@@ -458,6 +458,10 @@ html, body {
   #bar.driving > .trip { position: static; background: none; box-shadow: none; padding: 0; border-radius: 0; }
   #bar.driving ~ .status { bottom: calc(var(--sheet-h) + env(safe-area-inset-bottom, 0px) + 28px); }
   #bar.driving ~ .attrib { display: none; }
+  /* v21x: the map credit (OpenStreetMap / CARTO) sat under the sheet. Now just above it, on the left (the buttons are on the right). */
+  body:has(#bar.driving) .leaflet-bottom.leaflet-right { right: auto; left: 8px; bottom: calc(var(--sheet-h, 0px) + env(safe-area-inset-bottom, 0px) + 16px); }
+  body:has(#bar.driving) .leaflet-bottom.leaflet-right .leaflet-control-attribution { margin: 0; border-radius: 6px; }
+  #bar.driving ~ .attrib:not(.hidden) { display: block; right: auto; left: 8px; bottom: calc(var(--sheet-h, 0px) + env(safe-area-inset-bottom, 0px) + 16px); border-radius: 6px; }
 }
 
 @media (orientation: landscape) and (max-height: 560px) {
