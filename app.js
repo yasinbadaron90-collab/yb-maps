@@ -653,7 +653,8 @@
     if (!typed.some(function (w) { return !GENERIC_WORDS.test(w); })) return 0;      // only kind words: nearest first, as before
     var typedJoin = typed.join('');
     return nameWords(String(r.display_name || '').split(',')[0]).filter(function (w) {
-      return typed.indexOf(w) < 0 && !(w.length >= 5 && typedJoin.indexOf(w) >= 0) && !MALL_WORDS.test(w);   // "tygervalley" = typed "tyger valley"
+      return typed.indexOf(w) < 0 && !(w.length >= 5 && typedJoin.indexOf(w) >= 0) && !MALL_WORDS.test(w) &&
+        !typed.some(function (t) { return t.length >= 3 && w.indexOf(t) === 0; });   // "van" covers "vangate"; typedJoin: "tygervalley" = typed "tyger valley"
     }).length;
   }
   function rankResults(text, list) {
@@ -775,6 +776,47 @@
                 : err && err.status === 429 ? 'daily limit reached' : 'no connection';
         osmSearch(text, onPick, 'Business search failed (' + why + '). Using free map data.');
       });
+  }
+
+  // ---------- v56: suggestions while typing (like Google Maps) ----------
+  // Only with a TomTom key: the free OpenStreetMap search server does not allow search-as-you-type. 3+ letters, 400 ms after the
+  // last key, TomTom "typeahead", the place typed first (rankResults). One request per pause (two when the first is empty) counts on the
+  // free TomTom allowance. A refused key / used-up allowance (401/403/429) pauses suggestions for 30 min, any other failure for 20 s.
+  // Area searches ("mosque near X"), Google links and Go are unchanged. Tapping a suggestion works like tapping a result.
+  var liveTimer = null, liveLast = '', liveOffUntil = 0, liveShown = false;   // liveShown: the list on screen came from liveSuggest
+  function liveSuggest(text, onPick) {
+    var key = getKey();
+    if (!key || text.length < 3 || text === liveLast || Date.now() < liveOffUntil || googleLink(text) || splitAreaQuery(text)) return;
+    liveLast = text;
+    autoPickFn = null;
+    var alive = newSearch();
+    var b = (typeof biasLL === 'function') ? biasLL() : lastLatLng;
+    function call(withRadius) {
+      var url = 'https://api.tomtom.com/search/2/search/' + encodeURIComponent(text) +
+                '.json?key=' + encodeURIComponent(key) + '&typeahead=true&limit=10&language=en-GB';
+      if (b) { url += '&lat=' + b.lat + '&lon=' + b.lng; if (withRadius) url += '&radius=60000'; }
+      return fetchJson(url, 8000).then(function (d) { return d.results || []; });
+    }
+    call(true).then(function (l) { return l.length || !b ? l : call(false); }).then(function (list) {
+      if (!alive()) return;
+      var out = list.map(function (r) {
+        var addr = (r.address && r.address.freeformAddress) || '';
+        var name = r.poi && r.poi.name;
+        return { display_name: name ? name + ', ' + addr : addr, lat: r.position.lat, lon: r.position.lon,
+                 _dist: b ? distM(b.lat, b.lng, r.position.lat, r.position.lon) : null };
+      });
+      rankResults(text, out);
+      showResults(out.slice(0, 8), onPick);
+      liveShown = true;
+    }).catch(function (e) {
+      var refused = e && (e.status === 401 || e.status === 403 || e.status === 429);
+      if (refused) liveOffUntil = Date.now() + TT_REFUSED_MS;
+      if (!alive()) return;
+      liveLast = '';
+      if (!refused) liveOffUntil = Date.now() + 20000;
+      liveShown = true;
+      resultsEl.innerHTML = '<div class="msg">' + (refused ? 'Suggestions off: TomTom key refused or limit reached. Press Go to search.' : 'Suggestions failed. Press Go to search.') + '</div>';
+    });
   }
 
   // ---------- "mosque Kasselsvlei" / "petrol station near Bellville": that kind of place around that area ----------
@@ -1142,7 +1184,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21k', YB_WEB_SEQ = 11;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21l', YB_WEB_SEQ = 12;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1212,7 +1254,7 @@
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 55' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 56' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
@@ -1573,6 +1615,7 @@
   }
 
   function go() {
+    clearTimeout(liveTimer);
     dropUndo();
     clearPin();
     unlockSpeech();
@@ -1610,7 +1653,13 @@
   fromEl.addEventListener('focus', function () { if (fromEl.value === MY_LOC) fromEl.select(); });
   fromEl.addEventListener('input', function () { fromPt = null; endSearch(); dropUndo(); });
   toEl.addEventListener('focus', showNearbyChips);
-  toEl.addEventListener('input', function () { toPt = null; endSearch(); dropUndo(); });
+  toEl.addEventListener('input', function () {
+    toPt = null; endSearch(); dropUndo();
+    clearTimeout(liveTimer); liveLast = '';
+    var t = toEl.value.trim();
+    if (liveShown && (t.length < 3 || googleLink(t) || splitAreaQuery(t))) { liveShown = false; if (t.length < 3) showNearbyChips(); else resultsEl.innerHTML = ''; }
+    if (t.length >= 3) liveTimer = setTimeout(function () { if (toEl.value.trim() === t && document.activeElement === toEl) liveSuggest(t, pickTo); }, 400);
+  });
   goEl.addEventListener('click', go);
   [fromEl, toEl].forEach(function (el) {
     el.addEventListener('keydown', function (e) { if (e.key === 'Enter') { el.blur(); go(); } });
