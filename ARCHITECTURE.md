@@ -74,9 +74,22 @@ A new key goes in this table the same day it is added.
 
 YB Maps and the YB Dashboard are both on the same github.io origin, so the browser lets either one see the other's service workers and caches. "Refresh app" and `sw.js` must only remove the YB Maps registration (own scope) and caches starting `yb-maps-`. Removing the dashboard's registration kills its prayer alerts.
 
+## Publishing from a Claude session (how v54 was shipped, 6 Dec 2026)
+
+A new chat starts with no GitHub access and a fresh workspace. Do this, in order, when Yasin asks to publish or "push":
+
+1. **Attach the repo with push access.** Call `add_repo` (owner `yasinbadaron90-collab`, repo `yb-maps`, `access: push`). If it refuses, show Yasin the exact error and stop. Do not work around it.
+2. **Clone once.** In the folder you clone from run `find . -maxdepth 1 -name '*:*'` (it must print nothing), then one `git clone --depth 1 https://github.com/yasinbadaron90-collab/yb-maps /home/claude/yb-maps` with a 10 minute timeout. Then call `register_repo_root`.
+3. **Web app (GitHub Pages).** Copy the changed files (`app.js`, `sw.js` with the bumped `CACHE_VERSION`, `ARCHITECTURE.md`, ...) into the clone, run `node --check app.js`, commit straight to `main`, `git push origin HEAD:main`. The reviewer sub-agent must have passed before this. Pages can take a few minutes: a `sw.js` fetch right after the push may still show the old version.
+4. **Android in-app update (OTA).** Needs the Android source zip (`YB-Maps-Android-source-vNN.zip`, attached by Yasin; the private repo does not exist and workspaces are wiped, so the zip is the only copy and must be re-sent after every change; its `www/` is rebuilt each time). In `yb-maps-android`, in this order: (a) put `<ver> <seq>` in `shim/ota-version.txt` (seq goes up by 1 each time) BEFORE building, because `patch-www.py` bakes it into `www/app.js` (Settings text and the seq the app compares); (b) `sh scripts/build-www.sh /home/claude/yb-maps` (the clone from step 3, after the push, so the OTA files match `main`; it deletes and rebuilds `www/`); (c) `python3 scripts/publish-ota.py <minBinary>`. `minBinary` = the OLDEST installed APK versionCode these web files still work with (the app shows "needs a new APK" when `minBinary` is above its own versionCode). Leave it at its current value (28 on 6 Dec 2026; the APK versionCode is in `android/app/build.gradle`) and raise it only when the web files need a native change, which also needs a new APK. The script force-rebuilds the `android-ota` branch (only `android-ota` is written by a script; all other work goes straight to `main`) with seven files: `index.html`, `app.js`, `style.css`, `native-bridge.js`, `manifest.webmanifest`, `manifest.json`, `README.md`. `sw.js` is not part of it. It pushes with plain git over https, so it needs the push access from step 1; on a 403 show Yasin the printed git error. The commit message carries a hard-coded old `Claude-Session` line: harmless.
+5. **Verify, then report.** Fetch `https://raw.githubusercontent.com/yasinbadaron90-collab/yb-maps/android-ota/manifest.json` and check `ver`, `seq`, `minBinary`, and that the `app.js` sha equals `sha256sum www/app.js` (raw.githubusercontent can cache for about 5 minutes: retry once before calling it a failure). Check the live `sw.js` shows the new `CACHE_VERSION`. Never say "published" before these checks; say what was not checked. Rollback on the phone: Settings, "Back to the built-in version".
+6. **Tell Yasin what to do on the phone:** blue menu button, Settings, Update, look for the new version, then 1 to 3 things to try.
+
+Keys, passwords and the TomTom key are never committed or pasted. Only Yasin's own repo is touched.
+
 ## Rules
 
-- Separate repo `yb-maps`, public. Commit straight to `main`. No other branches, no pull requests. Do not ask before committing; report what changed.
+- Separate repo `yb-maps`, public. Commit straight to `main`. No other branches (except `android-ota`, written only by `publish-ota.py`), no pull requests. Do not ask before committing; report what changed.
 - Output full working files, never `// ... existing code`.
 - Every change to a cached file bumps `CACHE_VERSION` in `sw.js` and the "App version" text in Settings, together (v14 to v15 and so on). `ARCHITECTURE.md` is not cached, so docs-only commits do not bump.
 - Keys and passwords: Yasin types them himself. Never in the repo, never in chat, never hardcoded.
