@@ -2,10 +2,11 @@
   'use strict';
 
   var DEFAULT_CENTER = [-33.9249, 18.4241]; // Cape Town
+  // v68: drivelog_14 (6 Dec): overpass.openstreetmap.fr answered 41 of 56; overpass-api.de gave 502 or timed out every time;
+  // private.coffee and kumi.systems sent an error page every time (15 of 15 each), so they are no longer asked.
   var OVERPASS_URLS = [
-    'https://overpass-api.de/api/interpreter',
-    'https://overpass.private.coffee/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter'
+    'https://overpass.openstreetmap.fr/api/interpreter',
+    'https://overpass-api.de/api/interpreter'
   ];
   var LIMIT_REFETCH_M = 150;     // re-fetch the road list after moving this far from where it was fetched
   var LIMIT_MIN_INTERVAL_MS = 3000;
@@ -210,12 +211,13 @@
     }
     if (streetShown) put(lastLatLng, abbrevName(streetShown), 'cur');
     placed.push(rotA ? { x: 0, y: 0, w: 44, h: 44 } : { x: carPt.x, y: carPt.y, w: 44, h: 44 });   // the car arrow: side pills keep clear of it
-    if (!limitCache || map.getZoom() < 15 || distM(limitCache.lat, limitCache.lon, lastLatLng.lat, lastLatLng.lng) >= 450) return;
+    var near = roadsHere(lastLatLng.lat, lastLatLng.lng);
+    if (!near || map.getZoom() < 15) return;
     var seen = {}; seen[streetShown || ''] = 1; seen[turnName || ''] = 1;
     var cand = [];
-    limitCache.ways.forEach(function (w) {
+    near.forEach(function (w) {
       var nm = w.tags.name;
-      if (!nm || seen[nm]) return;
+      if (!nm || seen[nm] || !nearBB(w, lastLatLng.lat, lastLatLng.lng, 260)) return;
       var bd = Infinity, bp = null;
       for (var i = 0; i < w.geometry.length; i++) {
         var d = distM(lastLatLng.lat, lastLatLng.lng, w.geometry[i].lat, w.geometry[i].lon);
@@ -261,17 +263,46 @@
     }).then(function (d) { done(); return d; }, function (e) { done(); throw e; });
   }
 
-  // Ask the OSM data servers in turn; the first good answer wins.
+  // Ask the OSM data servers one after another, 2.5 s apart; the first good answer wins and the others are stopped.
+  // A server that fails is asked last for a while (1 min after a slow answer, 5 min after an error), never dropped,
+  // so a recovered one is found again. An answer whose "remark" reports an error (Overpass ran out of time or memory)
+  // counts as a failure, not as "no roads here".
+  var ovBadUntil = {};
+  function dlog(t) { try { if (typeof ybd === 'function') ybd(t); } catch (e) {} }
   function overpass(q, perServerMs) {
-    function tryAt(i) {
-      if (i >= OVERPASS_URLS.length) return Promise.reject(new Error('OSM data servers busy'));
-      return fetchJson(OVERPASS_URLS[i], perServerMs, {
-        method: 'POST',
-        body: 'data=' + encodeURIComponent(q),
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
-      }).catch(function () { return tryAt(i + 1); });
-    }
-    return tryAt(0);
+    var now = Date.now(), order = [], late = [];
+    OVERPASS_URLS.forEach(function (u, i) { (now < (ovBadUntil[i] || 0) ? late : order).push(i); });
+    order = order.concat(late);
+    return new Promise(function (resolve, reject) {
+      var n = 0, fails = 0, done = false, ctls = [], timer = null;
+      function launch() {
+        if (done || n >= order.length) return;
+        var i = order[n++], ctl = new AbortController();
+        ctls.push(ctl);
+        fetchJson(OVERPASS_URLS[i], perServerMs, {
+          method: 'POST',
+          body: 'data=' + encodeURIComponent(q),
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          signal: ctl.signal
+        }).then(function (d) {
+          if (d && d.remark && /error/i.test(d.remark)) throw new Error('remark: ' + String(d.remark).slice(0, 60));
+          if (done) return;
+          done = true; clearTimeout(timer); ovBadUntil[i] = 0;
+          ctls.forEach(function (c) { if (c !== ctl) c.abort(); });
+          resolve(d);
+        }).catch(function (e) {
+          if (done) return;
+          var slow = e && e.name === 'AbortError';
+          ovBadUntil[i] = Date.now() + (slow ? 60000 : 300000);
+          dlog('overpass server ' + (i + 1) + ' failed: ' + String(e && (e.name + ' ' + e.message)).slice(0, 70));
+          fails++;
+          if (fails >= order.length) { done = true; clearTimeout(timer); reject(new Error('OSM data servers busy')); }
+          else { clearTimeout(timer); launch(); }
+        });
+        if (n < order.length) { clearTimeout(timer); timer = setTimeout(launch, 2500); }
+      }
+      launch();
+    });
   }
 
   // The limits of every road within 500 m are fetched in one go and kept; each GPS fix then just picks the nearest
@@ -306,7 +337,7 @@
           ttLimit = { lat: lat, lon: lon, way: wayId, val: ad ? parseTtLimit(ad.speedLimit) : null };
           if (gpsStatus) return;       // GPS lost while we waited: leave the sign on "?"
           var at = lastLatLng || { lat: lat, lng: lon };
-          if (limitCache && distM(limitCache.lat, limitCache.lon, at.lat, at.lng) < 450) pickLimit(at.lat, at.lng, moving);
+          if (roadsHere(at.lat, at.lng)) pickLimit(at.lat, at.lng, moving);
           else if (!limitCache) { limitGuess = false; showLimit(ttLimit.val); }
         })
         .catch(function () { ttFails = Math.min(ttFails + 1, 4); })
@@ -344,20 +375,24 @@
     var h = tags.highway;
     if (h === 'motorway' || h === 'motorway_link') return 120;
     if (h === 'residential' || h === 'living_street' || h === 'service') return 60;
-    var n = 0;
-    if (limitCache) limitCache.ways.forEach(function (w) {
-      if (!URBAN_STREETS[w.tags.highway] || n >= 8) return;
+    // v68: on the kept route roads only streets within 60 m of the route are known (side streets touching it), so fewer count
+    var n = 0, need = corridorAt(lat, lon) ? 4 : 8;
+    (roadsHere(lat, lon) || []).forEach(function (w) {
+      if (!URBAN_STREETS[w.tags.highway] || n >= need || !nearBB(w, lat, lon, 250)) return;
       for (var i = 0; i < w.geometry.length; i++) {
         if (distM(lat, lon, w.geometry[i].lat, w.geometry[i].lon) < 250) { n++; return; }
       }
     });
-    return n >= 8 ? 60 : 100;
+    return n >= need ? 60 : 100;
   }
   var curWay = null;               // the road the sign is currently reading from {id, name}
 
   function pickLimit(lat, lon, moving) {
     var p = { lat: lat, lon: lon }, best = null, bestD = 30, bestB = 0;
-    limitCache.ways.forEach(function (w) {
+    var ways = roadsHere(lat, lon);
+    if (!ways) return;
+    ways.forEach(function (w) {
+      if (!nearBB(w, lat, lon, 35)) return;
       for (var i = 0; i < w.geometry.length - 1; i++) {
         var g0 = w.geometry[i], g1 = w.geometry[i + 1];
         var d = distToSegM(p, g0, g1);
@@ -388,6 +423,7 @@
   }
   function lookupLimit(lat, lon, moving) {
     var now = Date.now();
+    if (corridorAt(lat, lon)) { pickLimit(lat, lon, moving); return; }   // v68: roads of the route are on the phone, no server needed
     var off = limitCache ? distM(limitCache.lat, limitCache.lon, lat, lon) : Infinity;
     if (limitCache && off < 450) pickLimit(lat, lon, moving);
     else if (limitCache ? off >= 480 : limitFails > 0) {          // road list stale, or OSM servers failing: TomTom or "?"
@@ -407,7 +443,7 @@
 
     var q = '[out:json][timeout:10];way(around:500,' + lat.toFixed(6) + ',' + lon.toFixed(6) +
             ')[highway~"' + ROAD_RE + '"];out tags geom;';
-    overpass(q, 8000)
+    overpass(q, 15000)
       .then(function (data) {
         limitFails = 0;
         limitCache = {
@@ -426,6 +462,198 @@
       .then(function () {
         queryBusy = false;
       });
+  }
+
+  // ---------- Roads along the route (v68) ----------
+  // drivelog_14: the 500 m road list above was asked for every ~150 m driven, and only one server answered
+  // (often after 12 s, a quarter of the time not at all), so the sign went stale or showed "?".
+  // Now, when a route is set, every road within 60 m of the whole route and its speed cameras come in ONE request
+  // and are kept on the phone. While the car is within 40 m of a kept route line, the limit, street names and cameras
+  // come from there: no server needed while driving, and a trip driven before (work, home) works with no signal.
+  // Off the kept roads (detour, no route): the 500 m list as before. Kept: up to 12 stretches, 45 days, 2.5 MB (app) / 400 KB (browser).
+  var ROADS_KEY = 'yb-maps-roads';
+  var CORR_M = 60, CORR_ON_M = 40, CORR_HAVE_M = 25, CORR_STEP_M = 50, CORR_CHUNK = 300;
+  // The Android app has its own storage (https://localhost); on github.io the browser app shares it with the dashboard,
+  // whose money data must never run out of room, so the browser app keeps far less.
+  var CORR_KEEP = 12, CORR_DAYS = 45, CORR_RETRY_MS = [20000, 60000, 120000];
+  var CORR_BYTES = location.hostname === 'localhost' ? 2500000 : 400000;
+  var KEEP_TAGS = ['highway', 'name', 'ref', 'maxspeed', 'maxspeed:forward', 'maxspeed:backward', 'maxspeed:type', 'source:maxspeed'];
+  var corridors = [];              // newest first: {t: last used, ft: fetched, pts:[{lat,lon}], bb:[s,w,n,e], ways:[{id,tags,geometry,bb}], cams:[{id,lat,lon,max}]}
+  var corrHit = null, corrTimer = null, corrBusy = false, corrGen = 0, corrCams = [];
+
+  function bbOf(pts, m) {
+    var s = 90, w = 180, n = -90, e = -180;
+    pts.forEach(function (g) { if (g.lat < s) s = g.lat; if (g.lat > n) n = g.lat; if (g.lon < w) w = g.lon; if (g.lon > e) e = g.lon; });
+    var dy = m / 110540, dx = m / (111320 * Math.cos(((s + n) / 2) * Math.PI / 180));
+    return [s - dy, w - dx, n + dy, e + dx];
+  }
+  // within m metres of a road's box (cheap test before the exact one); roads without a box always pass
+  function nearBB(w, lat, lon, m) {
+    var b = w.bb;
+    if (!b) return true;
+    var dy = m / 110540, dx = m / (111320 * Math.cos(lat * Math.PI / 180));
+    return lat >= b[0] - dy && lat <= b[2] + dy && lon >= b[1] - dx && lon <= b[3] + dx;
+  }
+  function corrCovers(c, lat, lon, m) {
+    var b = c.bb;
+    if (lat < b[0] || lat > b[2] || lon < b[1] || lon > b[3]) return false;
+    var p = { lat: lat, lon: lon };
+    if (c.pts.length === 1) return distM(lat, lon, c.pts[0].lat, c.pts[0].lon) < m;
+    for (var i = 0; i < c.pts.length - 1; i++) if (distToSegM(p, c.pts[i], c.pts[i + 1]) < m) return true;
+    return false;
+  }
+  // the kept stretch the car is on (within 40 m of its line), or null
+  function corridorAt(lat, lon) {
+    if (!corridors) return null;                // asked before this part of the file has run
+    if (corrHit && corridors.indexOf(corrHit) >= 0 && corrCovers(corrHit, lat, lon, CORR_ON_M)) return corrHit;
+    corrHit = null;
+    for (var i = 0; i < corridors.length; i++) {
+      if (corrCovers(corridors[i], lat, lon, CORR_ON_M)) { corrHit = corridors[i]; break; }
+    }
+    return corrHit;
+  }
+  // the road list for here: the kept route roads first, else the 500 m list while it is fresh
+  function roadsHere(lat, lon) {
+    var c = corridorAt(lat, lon);
+    if (c) return c.ways;
+    if (limitCache && distM(limitCache.lat, limitCache.lon, lat, lon) < 450) return limitCache.ways;
+    return null;
+  }
+  function corrUnpack(r) {
+    var pts = r.line.map(function (a) { return { lat: a[0], lon: a[1] }; });
+    return {
+      t: r.t, ft: r.ft || r.t, pts: pts, bb: bbOf(pts, CORR_M),
+      ways: r.ways.map(function (a) {
+        var g = a[2].map(function (x) { return { lat: x[0], lon: x[1] }; });
+        return { id: a[0], tags: a[1], geometry: g, bb: bbOf(g, 0) };
+      }),
+      cams: r.cams || []
+    };
+  }
+  function corrPack(c) {
+    var r6 = function (v) { return Math.round(v * 1e6) / 1e6; };
+    return {
+      t: c.t, ft: c.ft,
+      line: c.pts.map(function (p) { return [r6(p.lat), r6(p.lon)]; }),
+      ways: c.ways.map(function (w) { return [w.id, w.tags, w.geometry.map(function (g) { return [r6(g.lat), r6(g.lon)]; })]; }),
+      cams: c.cams
+    };
+  }
+  function corrSave() {
+    corridors.sort(function (a, b) { return b.t - a.t; });
+    while (corridors.length > CORR_KEEP) corridors.pop();
+    var packed = corridors.map(corrPack);
+    while (packed.length) {                       // too big for the phone's store: drop the oldest stretch and try again
+      var txt = JSON.stringify(packed);
+      if (txt.length <= CORR_BYTES) { try { localStorage.setItem(ROADS_KEY, txt); return; } catch (e) {} }
+      packed.pop();
+    }
+    try { localStorage.removeItem(ROADS_KEY); } catch (e) {}
+  }
+  try {
+    var savedRoads = JSON.parse(localStorage.getItem(ROADS_KEY) || '[]');
+    var oldest = Date.now() - CORR_DAYS * 86400000;
+    if (Array.isArray(savedRoads)) savedRoads.forEach(function (r) {
+      if (r && (r.ft || r.t) > oldest && r.line && r.line.length && r.ways) corridors.push(corrUnpack(r));   // 45 days after it was fetched, used or not
+    });
+  } catch (e) { corridors = []; }
+
+  // points every 50 m along the route (the line the request asks around, and the test of what is kept already)
+  function routeSamples() {
+    var out = [];
+    if (!routePts || !routePts.length) return out;
+    out.push(routePts[0]);
+    var left = CORR_STEP_M;
+    for (var i = 0; i < routePts.length - 1; i++) {
+      var a = routePts[i], b = routePts[i + 1], len = routeCum[i + 1] - routeCum[i], at = 0;
+      while (len - at >= left) {
+        at += left; left = CORR_STEP_M;
+        var f = at / len;
+        out.push({ lat: a.lat + (b.lat - a.lat) * f, lon: a.lon + (b.lon - a.lon) * f });
+      }
+      left -= len - at;
+    }
+    var last = routePts[routePts.length - 1], tail = out[out.length - 1];
+    if (distM(tail.lat, tail.lon, last.lat, last.lon) > 1) out.push(last);
+    return out;
+  }
+  function scheduleCorridor() {
+    clearTimeout(corrTimer);
+    var gen = ++corrGen;
+    corrTimer = setTimeout(function () { fetchCorridor(gen, 0); }, 2500);   // trying several destinations quickly asks once
+  }
+  function corrQuery(pts) {
+    var line = pts.map(function (p) { return p.lat.toFixed(5) + ',' + p.lon.toFixed(5); }).join(',');
+    var a = 'around:' + CORR_M + ',' + line;
+    return '[out:json][timeout:35];way(' + a + ')[highway~"' + ROAD_RE + '"]->.w;' +
+           '(node(' + a + ')["highway"="speed_camera"];node(' + a + ')["enforcement"="maxspeed"];)->.c;' +
+           '.w out tags geom;.c out;';
+  }
+  function fetchCorridor(gen, tries) {
+    if (gen !== corrGen || !routePts) return;
+    if (corrBusy) { corrTimer = setTimeout(function () { fetchCorridor(gen, tries); }, 3000); return; }
+    var s = routeSamples(), miss = [], nMiss = 0, used = [];
+    s.forEach(function (p) {
+      var c = null;
+      for (var k = 0; k < corridors.length && !c; k++) if (corrCovers(corridors[k], p.lat, p.lon, CORR_HAVE_M)) c = corridors[k];
+      if (c && used.indexOf(c) < 0) used.push(c);
+      miss.push(!c); if (!c) nMiss++;
+    });
+    var now = Date.now();
+    used.forEach(function (c) { c.t = now; });   // stretches this route uses are kept longest
+    if (nMiss <= 2) {
+      if (used.length) corrSave();
+      dlog(used.length ? 'roads along route: on the phone already (' + used.length + ' part' + (used.length === 1 ? '' : 's') + ')' : 'roads along route: route too short to ask');
+      return;
+    }
+    // runs of points not kept yet (one kept point of overlap each side), cut into requests of at most 300 points (15 km)
+    var chunks = [], cur = null, curNew = false;   // curNew: the part holds a point not kept yet (not only overlap)
+    for (var i = 0; i < s.length; i++) {
+      if (miss[i]) {
+        if (!cur) { cur = []; if (i > 0) cur.push(s[i - 1]); }
+        cur.push(s[i]); curNew = true;
+        if (cur.length >= CORR_CHUNK) { chunks.push(cur); cur = [s[i]]; curNew = false; }
+      } else if (cur) {
+        if (curNew) { cur.push(s[i]); chunks.push(cur); }
+        cur = null; curNew = false;
+      }
+    }
+    if (cur && curNew && cur.length > 1) chunks.push(cur);
+    corrBusy = true;
+    var t0 = Date.now(), got = 0, nWays = 0, nCams = 0;
+    function next(k) {
+      if (k >= chunks.length || gen !== corrGen || !routePts) {
+        corrBusy = false;
+        if (got) dlog('roads along route: ' + nWays + ' roads, ' + nCams + ' cameras, ' + got + ' of ' + chunks.length + ' part' + (chunks.length === 1 ? '' : 's') + ' in ' + Math.round((Date.now() - t0) / 1000) + ' s');
+        return;
+      }
+      overpass(corrQuery(chunks[k]), 40000).then(function (d) {
+        var ways = [], cams = [], seen = {};
+        (d.elements || []).forEach(function (e) {
+          if (e.type === 'way' && e.geometry && e.tags && DRIVABLE[e.tags.highway]) {
+            var tags = {};
+            KEEP_TAGS.forEach(function (k2) { if (e.tags[k2] != null) tags[k2] = e.tags[k2]; });
+            var g = e.geometry.filter(function (x) { return x && x.lat != null; });
+            if (g.length > 1) ways.push({ id: e.id, tags: tags, geometry: g, bb: bbOf(g, 0) });
+          } else if (e.type === 'node' && e.lat != null && !seen[e.id]) {
+            seen[e.id] = 1;
+            cams.push({ id: e.id, lat: e.lat, lon: e.lon, max: parseMaxspeed(e.tags && e.tags.maxspeed) });
+          }
+        });
+        if (!ways.length) throw new Error('no roads in the answer');   // a route always has roads: something went wrong
+        corridors.unshift({ t: Date.now(), ft: Date.now(), pts: chunks[k], bb: bbOf(chunks[k], CORR_M), ways: ways, cams: cams });
+        corrSave();
+        rebuildCorrCams();
+        got++; nWays += ways.length; nCams += cams.length;
+        next(k + 1);
+      }).catch(function (e) {
+        corrBusy = false;
+        dlog('roads along route failed (part ' + (k + 1) + ' of ' + chunks.length + '): ' + String(e && e.message || e).slice(0, 60) +
+             (tries < CORR_RETRY_MS.length ? ' - again in ' + CORR_RETRY_MS[tries] / 1000 + ' s' : ' - giving up, the 500 m list carries on'));
+        if (tries < CORR_RETRY_MS.length && gen === corrGen) corrTimer = setTimeout(function () { fetchCorridor(gen, tries + 1); }, CORR_RETRY_MS[tries]);
+      });
+    }
+    next(0);
   }
 
   // ---------- Destination search + route ----------
@@ -1189,7 +1417,7 @@
     function resetSign(way) {
       if (!curWay || curWay.id !== way) return;
       limitPend = undefined; currentLimit = undefined;
-      if (lastLatLng && limitCache) pickLimit(lastLatLng.lat, lastLatLng.lng, false);
+      if (lastLatLng && roadsHere(lastLatLng.lat, lastLatLng.lng)) pickLimit(lastLatLng.lat, lastLatLng.lng, false);
       if (currentLimit === undefined) { limitGuess = false; showLimit(null); }
     }
     function done() { showLimitPanel(); }
@@ -1216,7 +1444,7 @@
     try {
       for (var i = 0; i < localStorage.length; i++) {
         var k = localStorage.key(i);
-        if (k && k.indexOf('yb-maps-') === 0 && k !== CAM_KEY) o[k] = localStorage.getItem(k);
+        if (k && k.indexOf('yb-maps-') === 0 && k !== CAM_KEY && k !== ROADS_KEY) o[k] = localStorage.getItem(k);   // caches stay behind
       }
     } catch (e) {}
     return JSON.stringify({ ybmaps: 1, data: o });
@@ -1303,7 +1531,7 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 67</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 68</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('movetoggle').addEventListener('click', function () {
@@ -2248,6 +2476,7 @@
     syncBarMode();
     routeBaseAt = Date.now();
     routeGen++;
+    scheduleCorridor();
   }
 
   function spokenDur(sec) {
@@ -2395,6 +2624,7 @@
     for (var i = 1; i < pts.length; i++) cum.push(cum[i - 1] + distM(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon));
     return { pts: pts, cum: cum };
   }
+  function updProgAlong(lat, lon) { var c = routePts ? carOnRoute(lat, lon) : null; return c ? c.along : 0; }
   function carOnRoute(lat, lon) { return projectOn(routePts, routeCum, lat, lon, routeIdx - 2, 300); }
   // how far ahead (or closer) a change must be for the driver to have time: 400 m, or 20 s at this speed
   function clearM() { return Math.max(TURN_CLEAR_M, (lastKmh || 0) / 3.6 * 20); }
@@ -2754,6 +2984,13 @@
     if ((fast && since > rerouteGap(FAST_GAP_MS)) || (far && since > rerouteGap(REROUTE_GAP_MS))) {
       lastReroute = now;
       unarmedReroutes++;
+      // drive log: why, and where in words (the log never holds coordinates): how far along the route, the street the car
+      // is on and the street the route wanted next, so a needless reroute can be told from a real one
+      var along = routeCum && routeCum.length ? Math.round(updProgAlong(lat, lon) / 100) / 10 : null;
+      dlog('reroute: ' + (fast ? (wrongRun ? 'driving the wrong way along the route' : 'moving away from the route') : 'off the route for ' + Math.round((now - offSince) / 1000) + ' s') +
+           ', ' + (min < OFF_ROUTE_M ? 'under ' + OFF_ROUTE_M : Math.round(min)) + ' m off' + (along != null ? ', ' + along + ' km into the route' : '') +
+           ', on ' + (streetShown || 'an unnamed road') + ', route next: ' + (steps && steps[stepIdx] && steps[stepIdx].name ? steps[stepIdx].name : '?') +
+           ', ' + (lastKmh != null ? Math.round(lastKmh) : '?') + ' km/h, GPS +-' + (coords && coords.accuracy != null ? Math.round(coords.accuracy) : '?') + ' m, try ' + unarmedReroutes);
       fastSince = 0; awayRun = null; wrongRun = null;
       setStatus('Rerouting…');
       drawRoute(L.latLng(lat, lon), toPt, true);
@@ -2769,7 +3006,7 @@
 
   function drawCams() {
     camLayer.clearLayers();
-    cams.forEach(function (c) {
+    cams.concat(corrCams).forEach(function (c) {
       L.marker([c.lat, c.lon], { icon: camIcon, interactive: false, keyboard: false }).addTo(camLayer);
     });
   }
@@ -2777,6 +3014,18 @@
     var savedCams = JSON.parse(localStorage.getItem(CAM_KEY) || 'null');
     if (savedCams && savedCams.cams) { cams = savedCams.cams; camCenter = savedCams.center; drawCams(); }
   } catch (e) {}
+
+  // the cameras of the kept route roads that the 10 km list does not already have
+  function rebuildCorrCams() {
+    var seen = {};
+    cams.forEach(function (c) { seen[c.id] = 1; });
+    corrCams = [];
+    corridors.forEach(function (c) {
+      c.cams.forEach(function (k) { if (!seen[k.id]) { seen[k.id] = 1; corrCams.push(k); } });
+    });
+    drawCams();
+  }
+  rebuildCorrCams();
 
   function fetchCams(lat, lon) {
     var now = Date.now();
@@ -2797,7 +3046,7 @@
         });
         camCenter = { lat: lat, lon: lon };
         try { localStorage.setItem(CAM_KEY, JSON.stringify({ cams: cams, center: camCenter })); } catch (e) {}
-        drawCams();
+        rebuildCorrCams();
       })
       .catch(function () {})
       .then(function () { camBusy = false; });
@@ -2837,10 +3086,10 @@
     speak(words, 'cam');
   }
   function checkCams(lat, lon, speedMs, kmh) {
-    if (!cams.length) return;
+    if (!cams.length && !corrCams.length) return;
     var me = L.latLng(lat, lon);
     var moving = speedMs != null && speedMs >= 3;
-    cams.forEach(function (c) {
+    cams.concat(corrCams).forEach(function (c) {
       var d = distM(lat, lon, c.lat, c.lon);
       if (d > CAM_CLEAR_M) { delete camWarned[c.id]; return; }
       if (!moving || d > CAM_WARN_M || camWarned[c.id]) return;
