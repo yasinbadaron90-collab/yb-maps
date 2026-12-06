@@ -589,12 +589,13 @@
   // v57: Go on a typed name that is clearly ONE place (top result has every typed word in its own name, no extra words, and no other
   // differently named place does too; the same mall listed twice counts as one) starts the route at once. Otherwise the list shows.
   var goAutoText = null;
+  function coreName(r) { return nameWords(String(r.display_name).split(',')[0]).filter(function (w) { return !MALL_WORDS.test(w); }).join(' '); }   // name without mall words: "Vangate Mall" = "Vangate Shopping Centre"
   var ROAD_WORDS = /^(road|rd|street|st|drive|dr|avenue|ave|lane|ln|way|crescent|close|boulevard|blvd|highway|freeway|route|n1|n2|m3|m5|m7)$/;
   function clearWinner(text, list) {
     if (!list.length || nameTier(text, list[0]) !== 0 || nameExtra(text, list[0]) !== 0) return false;
     var typed = nameWords(text), sig = typed.filter(function (w) { return !GENERIC_WORDS.test(w); });
     if (!sig.length) return false;
-    var nm = function (r) { return nameWords(String(r.display_name).split(',')[0]); }, topW = nm(list[0]), top = topW.join(' ');
+    var nm = function (r) { return nameWords(String(r.display_name).split(',')[0]); }, topW = nm(list[0]), top = coreName(list[0]);
     if (topW.some(function (w) { return ROAD_WORDS.test(w); })) return false;                 // roads: "Main Road" exists in every suburb
     if (!sig.every(function (w) { return topW.indexOf(w) >= 0; }) && sig.join('') !== topW.filter(function (w) { return !MALL_WORDS.test(w); }).join('')) return false;   // typed words must be whole name words, not a start ("cape" is not "Cape Town")
     var t0 = list[0], tl = parseFloat(t0.lat), tn = parseFloat(t0.lon);
@@ -602,7 +603,7 @@
     return list.every(function (r) {
       if (r === t0) return true;
       if (nameTier(text, r) !== 0 || nameExtra(text, r) !== 0) return true;                     // a different kind of match does not compete
-      return nm(r).join(' ') === top && distM(tl, tn, parseFloat(r.lat), parseFloat(r.lon)) < 300;   // the same place listed twice
+      return coreName(r) === top && distM(tl, tn, parseFloat(r.lat), parseFloat(r.lon)) < 300;   // the same place listed twice
     });
   }
   function showResults(list, onPick) {
@@ -781,7 +782,10 @@
         });
         both.osm.forEach(function (r) {
           var la = parseFloat(r.lat), lo = parseFloat(r.lon);
-          var dup = out.some(function (o) { return distM(o.lat, o.lon, la, lo) < 80; });
+          var rn = coreName(r);
+          // v58: the same place only (same name, within 80 m). A mall's centre is within 80 m of the shops inside it, so a
+          // distance-only check dropped the mall itself and left only its shops.
+          var dup = out.some(function (o) { return distM(o.lat, o.lon, la, lo) < 80 && coreName(o) === rn; });
           if (dup) return;
           out.push({
             display_name: r.display_name, lat: la, lon: lo,
@@ -1206,7 +1210,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21m', YB_WEB_SEQ = 13;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21n', YB_WEB_SEQ = 14;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1276,7 +1280,7 @@
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 57' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 58' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
