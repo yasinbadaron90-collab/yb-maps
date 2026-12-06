@@ -586,8 +586,29 @@
   }
 
   var autoPickFn = null;   // set by a pasted Google link: the first result is used at once, no tap
+  // v57: Go on a typed name that is clearly ONE place (top result has every typed word in its own name, no extra words, and no other
+  // differently named place does too; the same mall listed twice counts as one) starts the route at once. Otherwise the list shows.
+  var goAutoText = null;
+  var ROAD_WORDS = /^(road|rd|street|st|drive|dr|avenue|ave|lane|ln|way|crescent|close|boulevard|blvd|highway|freeway|route|n1|n2|m3|m5|m7)$/;
+  function clearWinner(text, list) {
+    if (!list.length || nameTier(text, list[0]) !== 0 || nameExtra(text, list[0]) !== 0) return false;
+    var typed = nameWords(text), sig = typed.filter(function (w) { return !GENERIC_WORDS.test(w); });
+    if (!sig.length) return false;
+    var nm = function (r) { return nameWords(String(r.display_name).split(',')[0]); }, topW = nm(list[0]), top = topW.join(' ');
+    if (topW.some(function (w) { return ROAD_WORDS.test(w); })) return false;                 // roads: "Main Road" exists in every suburb
+    if (!sig.every(function (w) { return topW.indexOf(w) >= 0; }) && sig.join('') !== topW.filter(function (w) { return !MALL_WORDS.test(w); }).join('')) return false;   // typed words must be whole name words, not a start ("cape" is not "Cape Town")
+    var t0 = list[0], tl = parseFloat(t0.lat), tn = parseFloat(t0.lon);
+    if (t0._dist == null || !isFinite(t0._dist)) return false;                                                       // no position: "nearest" means nothing
+    return list.every(function (r) {
+      if (r === t0) return true;
+      if (nameTier(text, r) !== 0 || nameExtra(text, r) !== 0) return true;                     // a different kind of match does not compete
+      return nm(r).join(' ') === top && distM(tl, tn, parseFloat(r.lat), parseFloat(r.lon)) < 300;   // the same place listed twice
+    });
+  }
   function showResults(list, onPick) {
     resultsEl.innerHTML = '';
+    var gt = goAutoText; goAutoText = null;
+    if (gt && !autoPickFn && onPick && clearWinner(gt, list)) { var gn = String(list[0].display_name).split(',')[0]; onPick(list[0]); flash('Going to ' + gn, false, 2500); return; }
     if (autoPickFn) { var ap = autoPickFn; autoPickFn = null; if (list.length) { ap(list[0]); return; } }
     if (!list.length) {
       var m = document.createElement('div');
@@ -942,7 +963,7 @@
   // (typing, ✕, settings, a dropped pin or another list all end it)
   var searchSeq = 0, pendingMark = null;
   function endSearch() {            // drop a search in progress and its "Searching…" line
-    searchSeq++;
+    searchSeq++; goAutoText = null;
     if (pendingMark && pendingMark.parentNode) pendingMark.remove();
     pendingMark = null;
   }
@@ -1056,6 +1077,7 @@
   }
   function search(text, onPick, idx) {
     autoPickFn = null;
+    goAutoText = null;
     var gl = googleLink(text);
     if (gl) return googleSearch(gl, onPick, idx);
     var q = splitAreaQuery(text);
@@ -1184,7 +1206,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21l', YB_WEB_SEQ = 12;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21m', YB_WEB_SEQ = 13;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1254,7 +1276,7 @@
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 56' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 57' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
@@ -1636,7 +1658,7 @@
       }
     }
     if (!toText) { toEl.focus(); flash('Choose a destination first: type a place, or pick a saved one.', false, 4000); return; }
-    if (!toPt) return search(toText, pickTo);
+    if (!toPt) { var gtxt = toText; search(toText, pickTo); if (!googleLink(gtxt) && !splitAreaQuery(gtxt)) goAutoText = gtxt; return; }
     var start = fromPt || lastLatLng || roughStart();
     if (!start) { setStatus('Waiting for GPS…'); return; }
     routeFromGps = !fromPt;
