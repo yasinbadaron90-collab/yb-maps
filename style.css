@@ -334,3 +334,16 @@ html, body {
 .nm-icon .side { background: rgba(203, 213, 225, 0.95); color: #334155; }
 .nm-icon .cur { --ny: 14px; background: #fff; color: #0f172a; border: 1px solid #0f172a; font-size: 14px; }
 .nm-icon .turn { --ny: calc(-100% - 8px); background: #2563eb; color: #fff; border: 2px solid #fff; font-size: 14px; }
+
+/* v62: picture of the place */
+.place-pic { width: 72px; height: 54px; object-fit: cover; border-radius: 8px; flex: none; background: #1e293b; }
+.going-card { position: fixed; left: 8px; right: 8px; top: 150px; z-index: 1150; background: #0f172a; border-radius: 14px; padding: 8px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.4); }
+.going-card .place-pic { width: 100%; height: auto; aspect-ratio: 2 / 1; }
+.going-card b { color: #fff; font-size: 16px; }
+.going-btns { display: flex; gap: 8px; }
+.going-btns button { flex: 1; border: 0; border-radius: 10px; padding: 10px; font-size: 14px; font-weight: 600; background: #2563eb; color: #fff; }
+.going-btns .wrong-place { background: #334155; }
+.going-card { width: min(420px, calc(100vw - 16px)); max-height: calc(100vh - 170px); overflow: auto; }
+.going-card .place-pic { max-height: 30vh; }
+.going-card small { color: #64748b; font-size: 10px; }
+.pic-credit { font-size: 10px; color: #64748b; text-align: right; padding: 2px 8px; }

@@ -565,25 +565,77 @@
   var goAutoText = null;
   function coreName(r) { return nameWords(String(r.display_name).split(',')[0]).filter(function (w) { return !/^(the|mall|centre|center|shopping|complex|plaza)$/.test(w); }).join(' '); }   // name without the words that only mean "mall" (park, square, walk, gate... stay: "Vangate Park" is not "Vangate Mall"): "Vangate Mall" = "Vangate Shopping Centre"
   var ROAD_WORDS = /^(road|rd|street|st|drive|dr|avenue|ave|lane|ln|way|crescent|close|boulevard|blvd|highway|freeway|route|n1|n2|m3|m5|m7)$/;
+  // Returns the place Go should route to, or null (show the list). Candidates are results that match as well as the first one does
+  // (tier 0/1, no extra words). All candidates must have the same core name, else it is ambiguous. The same place is listed by TomTom
+  // and OpenStreetMap, so candidates within 800 m of each other form one cluster; when the same name exists in several far-apart clusters
+  // (a real mall plus an odd entry elsewhere) the cluster wins if it has 3+ entries and every other cluster is a single entry.
   function clearWinner(text, list) {
-    if (!list.length || nameTier(text, list[0]) > 1 || nameExtra(text, list[0]) !== 0) return false;   // tier 1 = "canal walk mall" for "Canal Walk Shopping Centre"
+    if (!list.length) return null;
     var typed = nameWords(text), sig = typed.filter(function (w) { return !GENERIC_WORDS.test(w); });
-    if (!sig.length) return false;
-    var nm = function (r) { return nameWords(String(r.display_name).split(',')[0]); }, topW = nm(list[0]), top = coreName(list[0]);
-    if (topW.some(function (w) { return ROAD_WORDS.test(w); })) return false;                 // roads: "Main Road" exists in every suburb
-    if (!sig.every(function (w) { return topW.indexOf(w) >= 0; }) && sig.join('') !== topW.filter(function (w) { return !MALL_WORDS.test(w); }).join('')) return false;   // typed words must be whole name words, not a start ("cape" is not "Cape Town")
-    var t0 = list[0], tl = parseFloat(t0.lat), tn = parseFloat(t0.lon);
-    if (t0._dist == null || !isFinite(t0._dist)) return false;                                                       // no position: "nearest" means nothing
-    return list.every(function (r) {
-      if (r === t0) return true;
-      if (nameTier(text, r) > 1 || nameExtra(text, r) !== 0) return true;                     // a different kind of match does not compete
-      return coreName(r) === top && distM(tl, tn, parseFloat(r.lat), parseFloat(r.lon)) < 800;   // the same place listed twice
+    if (!sig.length) return null;
+    var cand = list.filter(function (r) { return nameTier(text, r) <= 1 && nameExtra(text, r) === 0; });
+    if (!cand.length || cand[0] !== list[0]) return null;           // the best-ranked result must itself be a clean match
+    var core = coreName(cand[0]);
+    if (cand.some(function (r) { return coreName(r) !== core; })) return null;      // different names match equally: ambiguous
+    var clusters = [];
+    cand.forEach(function (r) {
+      var la = parseFloat(r.lat), lo = parseFloat(r.lon);
+      for (var k = 0; k < clusters.length; k++) if (distM(clusters[k].la, clusters[k].lo, la, lo) < 800) { clusters[k].items.push(r); return; }
+      clusters.push({ la: la, lo: lo, items: [r] });
     });
+    var best = clusters[0];
+    if (clusters.length > 1) {
+      clusters.sort(function (a, b) { return b.items.length - a.items.length; });
+      if (clusters[0].items.length < 3 || clusters[1].items.length > 1) return null;   // 3+ entries against lone odd ones only: two listings of one far branch must not beat a near one
+      best = clusters[0];
+    }
+    var w = best.items[0], wW = nameWords(String(w.display_name).split(',')[0]);
+    if (wW.some(function (x) { return ROAD_WORDS.test(x); })) return null;               // roads: "Main Road" exists in every suburb
+    if (!sig.every(function (x) { return wW.indexOf(x) >= 0; }) && sig.join('') !== wW.filter(function (x) { return !MALL_WORDS.test(x); }).join('')) return null;   // whole words, not a start ("cape" is not "Cape Town")
+    if (w._dist == null || !isFinite(w._dist) || w._dist - list[0]._dist > 20000) return null;      // a far branch listed 3 times does not beat a near one                              // no position: "nearest" means nothing
+    return w;
+  }
+  // v62: a picture of the place (satellite view from Esri, free) so you can tell it is the right one; shown on every result row and on
+  // the "Going to X" card. Not shown offline; a failed picture just disappears.
+  function placePic(r, w, h) {
+    var la = parseFloat(r.lat), lo = parseFloat(r.lon), dl = 0.0016, dn = dl * (w / h) / Math.max(0.2, Math.cos(la * Math.PI / 180));
+    var img = document.createElement('img');
+    img.className = 'place-pic'; img.alt = ''; img.width = w; img.height = h; img.loading = 'lazy';
+    img.src = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?bbox=' +
+      (lo - dn).toFixed(6) + ',' + (la - dl).toFixed(6) + ',' + (lo + dn).toFixed(6) + ',' + (la + dl).toFixed(6) +
+      '&bboxSR=4326&imageSR=4326&size=' + (w * 2) + ',' + (h * 2) + '&format=jpg&f=image';
+    img.onerror = function () { img.remove(); };
+    return img;
+  }
+  var goingCard = null, goingTimer = null;
+  function hideGoingCard() { clearTimeout(goingTimer); if (goingCard) { goingCard.remove(); goingCard = null; } }
+  function showGoingCard(r, name, onWrong) {
+    hideGoingCard();
+    var c = document.createElement('div'); c.className = 'going-card';
+    c.appendChild(placePic(r, 300, 150));
+    var n = document.createElement('b'); n.textContent = 'Going to ' + name; c.appendChild(n);
+    var cr = document.createElement('small'); cr.textContent = 'Picture: Esri, Maxar, Earthstar Geographics'; c.appendChild(cr);
+    var row = document.createElement('div'); row.className = 'going-btns';
+    var ok = document.createElement('button'); ok.type = 'button'; ok.textContent = 'Right place'; ok.addEventListener('click', hideGoingCard);
+    var wb = document.createElement('button'); wb.type = 'button'; wb.className = 'wrong-place'; wb.textContent = 'Wrong place';
+    wb.addEventListener('click', function () { hideGoingCard(); onWrong(); });
+    row.appendChild(ok); row.appendChild(wb); c.appendChild(row);
+    document.body.appendChild(c); goingCard = c;
+    goingTimer = setTimeout(hideGoingCard, 15000);
   }
   function showResults(list, onPick) {
     resultsEl.innerHTML = '';
     var gt = goAutoText; goAutoText = null;
-    if (gt && !autoPickFn && onPick && clearWinner(gt, list)) { var gn = String(list[0].display_name).split(',')[0]; onPick(list[0]); flash('Going to ' + gn, false, 2500); return; }
+    if (gt) gt = fixTypos(gt, list);
+    var gw = (gt && !autoPickFn && onPick) ? clearWinner(gt, list) : null;
+    if (gw) {
+      var gp = String(gw.display_name).split(','), gn = gp[0] + (gp[1] ? ', ' + gp[1].trim() : '');
+      var typedOrig = toEl.value;
+      onPick(gw); flash('Going to ' + gn, false, 3000);
+      // the route has started and the top panel is now the trip bar, so the check card floats under it (15 s, or ✕)
+      showGoingCard(gw, gn, function () { cancelRouting(); setStatus(gpsStatus ? statusEl.textContent : ''); clearRoute(); resetStops(); toPt = null; toEl.value = typedOrig; showResults(list, onPick); });
+      return;
+    }
     if (autoPickFn) { var ap = autoPickFn; autoPickFn = null; if (list.length) { ap(list[0]); return; } }
     if (!list.length) {
       var m = document.createElement('div');
@@ -592,6 +644,7 @@
       resultsEl.appendChild(m);
       return;
     }
+    var hasPic = false;
     list.forEach(function (r) {
       var d = document.createElement('div');
       d.className = 'res';
@@ -605,6 +658,7 @@
       left.appendChild(t);
       left.appendChild(rest);
       d.appendChild(left);
+      if (navigator.onLine !== false && list.indexOf(r) < 4) { d.insertBefore(placePic(r, 72, 54), left); hasPic = true; }
       if (r._dist != null) {
         var dist = document.createElement('span');
         dist.className = 'res-dist';
@@ -617,6 +671,7 @@
       });
       resultsEl.appendChild(d);
     });
+    if (hasPic) { var cr = document.createElement('div'); cr.className = 'pic-credit'; cr.textContent = 'Pictures: Esri, Maxar, Earthstar Geographics'; resultsEl.appendChild(cr); }
   }
 
   // v54: a result whose name has the words you typed comes first (any place: "vangate mall", "canal walk", "tyger valley centre").
@@ -653,7 +708,35 @@
         !typed.some(function (t) { return t.length >= 3 && w.indexOf(t) === 0; });   // "van" covers "vangate"; typedJoin: "tygervalley" = typed "tyger valley"
     }).length;
   }
+  // v60: typos. A typed word of 5+ letters that is in no result's name but is 1 letter off (2 when 9+ letters) from a name word
+  // that is ("summerset" -> "somerset", "vangatr" -> "vangate") is read as that word, so ranking and Go's auto-route treat it as typed.
+  function editDist(a, b) {
+    if (Math.abs(a.length - b.length) > 2) return 9;
+    if (a.length === b.length) for (var k = 0; k < a.length - 1; k++) if (a.charAt(k) !== b.charAt(k) && a.slice(0, k) + a.charAt(k + 1) + a.charAt(k) + a.slice(k + 2) === b) return 1;   // two letters swapped = 1 slip
+    var p = [], i, j, c, t;
+    for (j = 0; j <= b.length; j++) p[j] = j;
+    for (i = 1; i <= a.length; i++) {
+      t = p[0]; p[0] = i;
+      for (j = 1; j <= b.length; j++) {
+        c = p[j];
+        p[j] = Math.min(p[j] + 1, p[j - 1] + 1, t + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1));
+        t = c;
+      }
+    }
+    return p[b.length];
+  }
+  function fixTypos(text, list) {
+    var seen = {}, names = [];
+    list.forEach(function (r) { nameWords(String(r.display_name).split(',')[0]).forEach(function (w) { if (!seen[w]) { seen[w] = 1; names.push(w); } }); });
+    return nameWords(text).map(function (w) {
+      if (w.length < 5 || seen[w] || names.some(function (n) { return n.indexOf(w) === 0; })) return w;   // exact, or a start of a name word ("van")
+      var best = w, bd = w.length >= 9 ? 3 : 2;
+      names.forEach(function (n) { if (n.length >= 5) { var d = editDist(w, n); if (d < bd) { bd = d; best = n; } } });
+      return best;
+    }).join(' ');
+  }
   function rankResults(text, list) {
+    text = fixTypos(text, list);
     list.forEach(function (r, i) {
       r._tier = nameTier(text, r); r._i = i;
       r._grp = r._tier <= 1 ? 0 : r._tier;      // tiers 0 and 1 are one group
@@ -939,7 +1022,7 @@
   // (typing, ✕, settings, a dropped pin or another list all end it)
   var searchSeq = 0, pendingMark = null;
   function endSearch() {            // drop a search in progress and its "Searching…" line
-    searchSeq++; goAutoText = null;
+    searchSeq++; goAutoText = null; hideGoingCard();
     if (pendingMark && pendingMark.parentNode) pendingMark.remove();
     pendingMark = null;
   }
@@ -1216,7 +1299,7 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 59</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 64</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('movetoggle').addEventListener('click', function () {
@@ -1576,7 +1659,7 @@
   }
 
   function go() {
-    clearTimeout(liveTimer);
+    clearTimeout(liveTimer); hideGoingCard();
     dropUndo();
     clearPin();
     unlockSpeech();
