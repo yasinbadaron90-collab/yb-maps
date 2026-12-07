@@ -1531,7 +1531,7 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 68</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 69</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('movetoggle').addEventListener('click', function () {
@@ -2461,6 +2461,7 @@
 
   // Make the chosen route the active one: path for off-route checks, voice steps, trip text
   function applyRoute(noNavUpdate) {
+    stopRerouteDue = false;   // v69: a new route is in, a pending "ask again" is done
     var rt = routeOpts[routeSel];
     routePts = rt.geometry.coordinates.map(function (c) { return { lat: c[1], lon: c[0] }; });
     routeCum = [0];
@@ -2555,6 +2556,7 @@
     }
     var viaS = viaList();
     var via = viaS.map(function (s) { return s.pt; });
+    if (!isReroute) { viaS.forEach(function (s) { s.closest = null; }); stopWait = null; stopRerouteDue = false; }   // v69: per trip, kept across reroutes
     if (!isReroute && !via.length && distM(a.lat, a.lng, b.lat, b.lng) < 40) {
       flash('You are already here');
       return;
@@ -2943,6 +2945,81 @@
     return Math.max(base, n >= 4 ? 60000 : n === 3 ? 40000 : n === 2 ? 20000 : 0);
   }
 
+  // v69 (drivelog_15, 7 Dec): roadworks kept Yasin from Shireen's house; he picked her up about 110 m away and drove on.
+  // The stop was never within 50 m, so it stayed "to do"; the road he took was part of the route AFTER her stop, so he
+  // was never off the route and nothing rerouted; the directions stayed on a turn he never took for 23 minutes, silent.
+  // Now the next stop also counts as reached when the car
+  //  - waits (under 5 km/h) for 20 s within 150 m of it (picked up near the stop), or
+  //  - after coming within 300 m of it, is on the route past it and 150 m further away again (picked up nearby and
+  //    drove on along the route). Off the route this never counts: a wrong turn just short of a stop leads back to it.
+  // Either way the route is worked out again from here (the remaining stops, then the destination). A stop the car
+  // never came within 300 m of and is now past on the route: a reroute (which leads back to it), as when off the route.
+  var STOP_WAIT_M = 150, STOP_WAIT_MS = 20000, STOP_NEAR_M = 300, STOP_AWAY_M = 150;
+  var stopWait = null, stopRerouteDue = false, stopAlongC = null;
+  // where the stop's own step is on the route: the steps are walked in order (as skipTurnsBehind does), so a route that
+  // passes near the stop earlier (and loops round to reach it) does not count that earlier pass. Cached per route.
+  function stopOnRoute(s) {
+    if (!steps || !routePts || !routeCum) return null;
+    if (stopAlongC && stopAlongC.gen === routeGen && stopAlongC.s === s) return stopAlongC.p;
+    var at = 0, p = null;
+    for (var j = 1; j < steps.length; j++) {
+      var q = projectOn(routePts, routeCum, steps[j].lat, steps[j].lon, at, 300);
+      if (!q) break;
+      at = q.seg;
+      if (steps[j].type === 'stop' && steps[j].ref === s) { p = q; break; }
+    }
+    stopAlongC = { gen: routeGen, s: s, p: p };
+    return p;
+  }
+  function pastStopOnRoute(lat, lon, s) {
+    var sp = stopOnRoute(s);
+    if (!sp || sp.off > 120) return false;
+    var car = projectOn(routePts, routeCum, lat, lon, 0, 0);
+    return !!(car && car.off < 40 && car.along > sp.along + 100);
+  }
+  // true = it acted (stop counted, or reroute asked): checkRoute stops here
+  function stopNotReached(lat, lon, offM, now) {
+    // a stop was counted but its reroute failed: the car is still on the old route (which leads to it), so ask again
+    if (stopRerouteDue && !routing && now >= rerouteHoldUntil && now - lastReroute > REROUTE_GAP_MS) {
+      lastReroute = now;
+      dlog('reroute: again after a counted stop');
+      setStatus('Rerouting…');
+      drawRoute(L.latLng(lat, lon), toPt, true);
+      return true;
+    }
+    var nx = viaList()[0];
+    if (!nx || !nx.pt) { stopWait = null; return false; }
+    var d = distM(lat, lon, nx.pt.lat, nx.pt.lng), nm = nx.input.value.trim() || 'the stop';
+    if (nx.closest == null || d < nx.closest) nx.closest = d;
+    if (d < STOP_WAIT_M && lastKmh != null && lastKmh < 5) {
+      if (!stopWait || stopWait.s !== nx) stopWait = { s: nx, since: now };
+    } else stopWait = null;
+    var waited = !!(stopWait && now - stopWait.since >= STOP_WAIT_MS);
+    // moving away again while ON the route past the stop. Off the route it is never counted (a wrong turn a little short
+    // of the stop must still lead back to it); a pickup away from the stop off the route is caught by the wait rule.
+    var pastOn = d > nx.closest + STOP_AWAY_M && offM <= OFF_ROUTE_M && pastStopOnRoute(lat, lon, nx);
+    if (waited || (pastOn && nx.closest < STOP_NEAR_M)) {
+      dlog('stop counted as reached: ' + nm + ', ' + (waited ? 'waited 20 s ' + Math.round(d) + ' m from it' : 'drove on after coming ' + Math.round(nx.closest) + ' m from it, now ' + Math.round(d) + ' m away'));
+      stopWait = null;
+      markStopDone(nx);
+      stopRerouteDue = true;
+      cancelRouting();   // a reroute still loading was asked with this stop in it: ask again without it
+      lastReroute = now;
+      setStatus('Rerouting…');
+      drawRoute(L.latLng(lat, lon), toPt, true);
+      return true;
+    }
+    if (pastOn && !routing && now >= rerouteHoldUntil && now - lastReroute > rerouteGap(REROUTE_GAP_MS)) {
+      lastReroute = now;
+      unarmedReroutes++;
+      dlog('reroute: past ' + nm + ' on the route without coming within ' + STOP_NEAR_M + ' m of it (closest ' + Math.round(nx.closest) + ' m), try ' + unarmedReroutes);
+      setStatus('Rerouting…');
+      drawRoute(L.latLng(lat, lon), toPt, true);
+      return true;
+    }
+    return false;
+  }
+
   function checkRoute(lat, lon, coords, stamp) {
     if (!routePts || !toPt) return;
     // reached the next stop?
@@ -2979,6 +3056,7 @@
       if (!offSince) offSince = now;
       else far = now - offSince > OFF_ROUTE_MS;
     } else { offSince = 0; }
+    if (stopNotReached(lat, lon, min, now)) return;
     if (routing || now < rerouteHoldUntil) return;
     var since = now - lastReroute;
     if ((fast && since > rerouteGap(FAST_GAP_MS)) || (far && since > rerouteGap(REROUTE_GAP_MS))) {
