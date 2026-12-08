@@ -1,6 +1,6 @@
 {
- "ver": "v21z",
- "seq": 26,
+ "ver": "v21zz",
+ "seq": 27,
  "minBinary": 28,
  "files": {
   "index.html": {
@@ -8,16 +8,16 @@
    "size": 3674
   },
   "app.js": {
-   "sha": "24e902a016685d82193c66a67acfe09de5873e80a82fae96a9064deaeea6662c",
-   "size": 188669
+   "sha": "cdad22e87a446b820a425281e4c4ef875af5804511a300778f3e467cc823cc4d",
+   "size": 193019
   },
   "style.css": {
    "sha": "374526303ebfb9e4c5e43ffbccc55f067de6ae66f70d1c7c755f1ff38b01b006",
    "size": 26254
   },
   "native-bridge.js": {
-   "sha": "1249dfaae51c8f8a47dadb9d89552d91894c756e9013c9cf892c89ee514f4875",
-   "size": 25628
+   "sha": "1011eed025fb357f46662b20a457890f2c08c55c9af2314b5a31e4fbd10c7eae",
+   "size": 25982
   },
   "manifest.webmanifest": {
    "sha": "bf5b5ae1600aa95296a69646f3b0471b229c9b7ac1a82923abb9c91fcf25078b",

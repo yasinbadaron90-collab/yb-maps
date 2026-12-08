@@ -354,13 +354,15 @@
       title = (ic + ' ' + d).trim() || title;
       body = (t + (then ? '  ' + then : '')).trim() || body;
     }
-    var key = title + '|' + body;
+    var lv = parseInt(text('limit-val'), 10);
+    var lim = lv > 0 && lv <= 200 ? lv : 0;      // v21: the sign's number goes to the status-bar icon (0 = unknown)
+    var key = title + '|' + body + '|' + lim;
     if (key === lastSent) return;
     lastSent = key;
     var changed = body !== lastBody;
     lastBody = body;
     if (changed) dbg('send notification: ' + title + ' | ' + body + ', hidden=' + document.hidden);
-    P.setNotification({ title: title, text: body }).then(function () {
+    P.setNotification({ title: title, text: body, limit: lim }).then(function () {
       if (changed) dbg('notification call ok');
     }).catch(function (e) { dbg('notification call FAILED ' + (e && e.message || e)); });
   }
@@ -370,6 +372,8 @@
     if (!nav) return;
     var mo = new MutationObserver(later);
     mo.observe(nav, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
+    var lvEl = document.getElementById('limit-val');
+    if (lvEl) new MutationObserver(later).observe(lvEl, { childList: true, characterData: true, subtree: true });
     var then = document.getElementById('nav-then');
     if (then) mo.observe(then, { childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
     var st = document.getElementById('status'), lastSt = '';
