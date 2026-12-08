@@ -1536,7 +1536,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21zzzzz', YB_WEB_SEQ = 30;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21zzzzzz', YB_WEB_SEQ = 31;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1607,7 +1607,7 @@
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 74' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 75' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
@@ -2034,6 +2034,7 @@
   // the missing names are listed, so a passenger can never be skipped without you seeing it. The route is only previewed (Start is still yours).
   // Link forms: ybmaps://trip?kind=morning&stops=David,Jose&to=Work (Android app) or <page>?kind=morning&stops=...&to=... (browser).
   function tripLink(url) {
+    var tok = ++tripTok;          // a new link cancels any earlier wait-for-GPS
     var q = '';
     try { var i = String(url).indexOf('?'); q = i >= 0 ? String(url).slice(i + 1).split('#')[0] : ''; } catch (e) { return; }
     var pr = {};
@@ -2046,7 +2047,12 @@
     if (!want.length || !toName) { flash('That trip link is incomplete', true, 4000); return; }
     if (steps) { flash('Finish or exit the current trip first', true, 4000); return; }
     var places = getPlaces();
-    function find(n) { var k = n.toLowerCase(); for (var i = 0; i < places.length; i++) if (String(places[i].name).toLowerCase() === k) return places[i]; return null; }
+    function find(n) {            // exact name first; else the ONE saved place whose name starts with that word ("Astron" finds "Astron Energy, Garth avenue 2")
+      var k = n.toLowerCase(), i, hit = null, cnt = 0;
+      for (i = 0; i < places.length; i++) if (String(places[i].name).toLowerCase() === k) return places[i];
+      for (i = 0; i < places.length; i++) { var nm = String(places[i].name).toLowerCase(); if (nm.indexOf(k) === 0 && /^[\s,]/.test(nm.slice(k.length))) { hit = places[i]; cnt++; } }
+      return cnt === 1 ? hit : null;
+    }
     resetStops();
     var missing = [];
     want.slice(0, MAX_STOPS).forEach(function (n) {
@@ -2066,7 +2072,6 @@
     if (want.length > MAX_STOPS) missing.push('(only ' + MAX_STOPS + ' stops fit)');
     if (missing.length) { flash('Save these places first (⭐): ' + missing.join(', '), true, 9000); return; }
     flash((pr.kind === 'evening' ? 'Evening' : pr.kind === 'morning' ? 'Morning' : 'Trip') + ' run: ' + want.length + ' stops', false, 4000);
-    var tok = ++tripTok;
     (function tryGo(n) {          // cold start: wait up to 30 s for the first GPS fix, then preview the route
       if (tok !== tripTok || steps) return;
       if (curFix()) { go(); return; }
