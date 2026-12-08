@@ -237,7 +237,19 @@
     }
   }
 
+  // v71: say the new limit when it changes on a known road (works with the screen locked: speech goes through the phone's own voice).
+  // Not for a guessed limit, not while standing still, and never twice for the same number in a row.
+  var lastSaidLimit = null, lastSaidAt = 0;
+  function sayLimit(val, guess) {
+    if (val == null || guess || val === lastSaidLimit) return;
+    var spd = parseInt(speedEl.textContent, 10);
+    if (!(spd > 8)) return;                            // standing or crawling: the sign is on screen
+    if (Date.now() - lastSaidAt < 6000) return;        // a junction flicker never chatters
+    lastSaidLimit = val; lastSaidAt = Date.now();
+    speak('Speed limit ' + val, 'info', 4000);
+  }
   function showLimit(val, guess) {
+    if (val != null && val !== currentLimit) sayLimit(val, guess);
     currentLimit = val;
     limitEl.classList.toggle('guess', !!guess && val != null);
     if (val == null) {
@@ -1664,6 +1676,7 @@
       '<p class="state">Dropped pin · ' + e.latlng.lat.toFixed(5) + ', ' + e.latlng.lng.toFixed(5) + '</p>' +
       '<div class="srow pin-acts"><button id="pin-save" type="button">⭐ Save place</button>' +
       '<button id="pin-go" type="button">🧭 Go here</button>' +
+      (routePts && routePts.length && steps ? '<button id="pin-drop" type="button">🚏 Drop-off here</button>' : '') +
       '<button id="pin-x" type="button" class="btn2" aria-label="Cancel">✕</button></div>';
     resultsEl.appendChild(box);
     var at = e.latlng;
@@ -1674,9 +1687,61 @@
       toPt = at; toEl.value = 'Dropped pin';
       go();
     });
+    var pd = document.getElementById('pin-drop');
+    if (pd) pd.addEventListener('click', function () { if (dropAdd(at)) closePin(true); });
     document.getElementById('pin-x').addEventListener('click', function () { closePin(true); });
   });
   toEl.addEventListener('input', function () { closePin(false); });
+
+  // ---------- v71: drop-off on the route (no detour) ----------
+  // Long-press a spot on the road ahead -> "Drop-off here". It is NOT a stop: the route is not changed, nothing reroutes.
+  // Maps says "Drop-off in 500 m", "Drop-off here" and, once passed, clears it. Works with the screen locked (voice goes via the phone).
+  var drops = [];            // [{lat, lon, mk, along, onPts, said:{}, closest}]
+  var dropIcon = L.divIcon({ className: 'pin-icon', html: '<div>🚏</div>', iconSize: [34, 34], iconAnchor: [17, 32] });
+  function dropAdd(at) {
+    if (!routePts || !routePts.length) { flash('No route to drop off on', true, 3000); return false; }
+    var pr = projectOn(routePts, routeCum, at.lat, at.lng, 0, 0);
+    if (!pr || pr.off > 60) { flash('Drop-off must be on the route (within 60 m of the blue line)', true, 4000); return false; }
+    var car = lastLatLng ? carOnRoute(lastLatLng.lat, lastLatLng.lng) : null;
+    if (car && pr.along < car.along + 30) { flash('That spot is behind you', true, 3000); return false; }
+    var d = { lat: pr.pt.lat, lon: pr.pt.lon, along: pr.along, onPts: routePts, said: {}, closest: Infinity };
+    d.mk = L.marker([d.lat, d.lon], { icon: dropIcon, interactive: true, keyboard: false }).addTo(map);
+    d.mk.on('click', function () { dropRemove(d, true); });   // tap the marker to take it off again
+    drops.push(d);
+    flash('Drop-off set. Tap the 🚏 to remove it', false, 4000);
+    return true;
+  }
+  function dropRemove(d, said) {
+    var i = drops.indexOf(d);
+    if (i >= 0) drops.splice(i, 1);
+    if (d.mk) { map.removeLayer(d.mk); d.mk = null; }
+    if (said) flash('Drop-off removed', false, 2500);
+  }
+  function dropClear() { drops.slice().forEach(function (d) { dropRemove(d, false); }); }
+  function dropTick(lat, lon) {
+    if (!drops.length) return;
+    if (!routePts || !routePts.length) return;
+    var car = carOnRoute(lat, lon);
+    drops.slice().forEach(function (d) {
+      var near = distM(lat, lon, d.lat, d.lon);
+      if (near < d.closest) d.closest = near;
+      if (d.onPts !== routePts) {                      // a reroute: find the spot on the new line, or give up on it
+        var pr = projectOn(routePts, routeCum, d.lat, d.lon, 0, 0);
+        if (!pr || pr.off > 60) { if (near > 60) return; } else { d.along = pr.along; d.onPts = routePts; }
+      }
+      var ahead = car && car.off < 80 ? d.along - car.along : near;
+      if (!muted && near < 30 && !d.said.here) { d.said.here = true; speak('Drop-off here', 'info', 2500); }
+      if (near < 30 || (d.closest < 120 && near > d.closest + 60) || (car && car.off < 80 && ahead < -40)) {
+        dropRemove(d, false);
+        flash('Drop-off passed', false, 3000);
+        return;
+      }
+      if (muted) return;
+      if (ahead < 60 && !d.said.here) { d.said.here = true; d.said.near = d.said.far = true; speak('Drop-off here', 'info', 2500); }
+      else if (ahead < 200 && !d.said.near) { d.said.near = true; d.said.far = true; speak('Drop-off in 200 metres', 'info', 2500); }
+      else if (ahead < 500 && !d.said.far) { d.said.far = true; speak('Drop-off in 500 metres', 'info', 3000); }
+    });
+  }
 
   // Quick "near me" buttons
   var NEARBY = [
@@ -2257,6 +2322,7 @@
   var keepResults = false;        // set while rerouting: leave an open search or panel alone
   function clearRoute(arrived) {
     routeGen++;
+    if (!keepResults) dropClear();   // a reroute keeps the drop-off (dropTick finds it again on the new line)
     cancelCheck();
     if (routeLine && routeLine._extra) map.removeLayer(routeLine._extra);
     [routeLine, endMarker, startMarker].forEach(function (l) { if (l) map.removeLayer(l); });
@@ -3411,6 +3477,7 @@
     checkRoute(c.latitude, c.longitude, c, pos.timestamp);
     trafficRefresh(c.latitude, c.longitude);
     navUpdate(c.latitude, c.longitude);
+    dropTick(c.latitude, c.longitude);
     drawNames();
     placeWarn();
   }
