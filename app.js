@@ -3,10 +3,14 @@
 
   var DEFAULT_CENTER = [-33.9249, 18.4241]; // Cape Town
   // v68: drivelog_14 (6 Dec): overpass.openstreetmap.fr answered 41 of 56; overpass-api.de gave 502 or timed out every time;
-  // private.coffee and kumi.systems sent an error page every time (15 of 15 each), so they are no longer asked.
+  // private.coffee and kumi.systems sent an error page every time (15 of 15 each), so they were dropped.
+  // v70: drivelog_16 (7-8 Dec): overpass.openstreetmap.fr now answers "This service is only available to white-listed
+  // usages" (HTTP 403 in a check on 8 Dec, the 53-byte answer in the log) every time, so it is dropped. overpass-api.de
+  // failed every time (502 or 15 s time-out). kumi.systems is back as a second try: on 8 Dec it answered a tiny query but
+  // a real one gave an error page (its database missing), so it may recover; a failing server costs one fast request.
   var OVERPASS_URLS = [
-    'https://overpass.openstreetmap.fr/api/interpreter',
-    'https://overpass-api.de/api/interpreter'
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter'
   ];
   var LIMIT_REFETCH_M = 150;     // re-fetch the road list after moving this far from where it was fetched
   var LIMIT_MIN_INTERVAL_MS = 3000;
@@ -268,8 +272,13 @@
   // so a recovered one is found again. An answer whose "remark" reports an error (Overpass ran out of time or memory)
   // counts as a failure, not as "no roads here".
   var ovBadUntil = {};
+  // v70: drivelog_16: with every server down, the speed-camera list and the road list asked again every 30 s for the whole
+  // 45 min drive (about 190 failed requests, and on after arriving). Now, when every server fails, nothing is asked for a
+  // while: 30 s, then 1, 2, 4, 8 and at most 10 min; any good answer ends it. Callers get the usual "busy" failure at once.
+  var ovDownUntil = 0, ovDownN = 0;
   function dlog(t) { try { if (typeof ybd === 'function') ybd(t); } catch (e) {} }
   function overpass(q, perServerMs) {
+    if (Date.now() < ovDownUntil) return Promise.reject(new Error('OSM data servers busy'));
     var now = Date.now(), order = [], late = [];
     OVERPASS_URLS.forEach(function (u, i) { (now < (ovBadUntil[i] || 0) ? late : order).push(i); });
     order = order.concat(late);
@@ -287,7 +296,7 @@
         }).then(function (d) {
           if (d && d.remark && /error/i.test(d.remark)) throw new Error('remark: ' + String(d.remark).slice(0, 60));
           if (done) return;
-          done = true; clearTimeout(timer); ovBadUntil[i] = 0;
+          done = true; clearTimeout(timer); ovBadUntil[i] = 0; ovDownN = 0; ovDownUntil = 0;
           ctls.forEach(function (c) { if (c !== ctl) c.abort(); });
           resolve(d);
         }).catch(function (e) {
@@ -296,7 +305,16 @@
           ovBadUntil[i] = Date.now() + (slow ? 60000 : 300000);
           dlog('overpass server ' + (i + 1) + ' failed: ' + String(e && (e.name + ' ' + e.message)).slice(0, 70));
           fails++;
-          if (fails >= order.length) { done = true; clearTimeout(timer); reject(new Error('OSM data servers busy')); }
+          if (fails >= order.length) {
+            done = true; clearTimeout(timer);
+            if (Date.now() >= ovDownUntil) {   // requests that were already out when a pause began do not lengthen it
+              ovDownN++;
+              var waitS = Math.min(600, 30 * Math.pow(2, ovDownN - 1));
+              ovDownUntil = Date.now() + waitS * 1000;
+              dlog('every OSM data server failed (' + ovDownN + ' in a row): none asked for ' + waitS + ' s');
+            }
+            reject(new Error('OSM data servers busy'));
+          }
           else { clearTimeout(timer); launch(); }
         });
         if (n < order.length) { clearTimeout(timer); timer = setTimeout(launch, 2500); }
@@ -592,6 +610,8 @@
   function fetchCorridor(gen, tries) {
     if (gen !== corrGen || !routePts) return;
     if (corrBusy) { corrTimer = setTimeout(function () { fetchCorridor(gen, tries); }, 3000); return; }
+    // v70: during an outage pause wait it out instead of using up one of the 3 retries with no request made
+    if (Date.now() < ovDownUntil) { corrTimer = setTimeout(function () { fetchCorridor(gen, tries); }, ovDownUntil - Date.now() + 500); return; }
     var s = routeSamples(), miss = [], nMiss = 0, used = [];
     s.forEach(function (p) {
       var c = null;
@@ -3024,7 +3044,26 @@
     if (!routePts || !toPt) return;
     // reached the next stop?
     var nx = viaList()[0];
-    if (nx && routeFromGps && distM(lat, lon, nx.pt.lat, nx.pt.lng) < 50) markStopDone(nx);
+    if (nx && routeFromGps && distM(lat, lon, nx.pt.lat, nx.pt.lng) < 50) {
+      markStopDone(nx);
+      // v70: drivelog_16 (8 Dec): Shireen was reached from the side; the route still looped round to her stop, so the
+      // directions said "Turn left onto Firethorn Street" and "In 100 metres, stop at Shireen" for 3 min until a normal
+      // reroute. When the stop's own step is not the next one, work the route out again now without it.
+      // Only when the route still has a long way to go to the stop (150 m along it): a stop a few houses round the
+      // last corner is reached within 50 m before that turn is passed, and must not reroute an ordinary pickup.
+      var sp = stopOnRoute(nx), car = carOnRoute(lat, lon);
+      if (sp && car && sp.along - car.along > 150 &&
+          steps && steps.some(function (x, j) { return j > stepIdx && x.type === 'stop' && x.ref === nx; })) {
+        dlog('stop reached before its step on the route (the route went round to it): route worked out again without it');
+        stopWait = null;
+        stopRerouteDue = true;
+        cancelRouting();
+        lastReroute = Date.now();
+        setStatus('Rerouting…');
+        drawRoute(L.latLng(lat, lon), toPt, true);
+        return;
+      }
+    }
     // arrived: not while stops are still to do (unless nav is already on the final leg)
     if (distM(lat, lon, toPt.lat, toPt.lng) > 100 || (routeStartPt && distM(lat, lon, routeStartPt.lat, routeStartPt.lng) > 150)) leftDest = true;
     var onFinal = (leftDest || !routeViaS.length) && (!viaList().length || !steps || (steps[stepIdx] && steps[stepIdx].type === 'arrive'));
