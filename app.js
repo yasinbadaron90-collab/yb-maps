@@ -1567,7 +1567,7 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 73</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 74</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('movetoggle').addEventListener('click', function () {
@@ -1987,6 +1987,63 @@
     fromEl.value = shortName(r);
     go();
   }
+
+  // v74: trip links (carpool morning / evening). A link carries only names: kind, the stops in order, and where it ends. The names are looked
+  // up in YOUR saved places (⭐), so no address is ever in the link. If any name is not saved, nothing starts: the ones found are filled in and
+  // the missing names are listed, so a passenger can never be skipped without you seeing it. The route is only previewed (Start is still yours).
+  // Link forms: ybmaps://trip?kind=morning&stops=David,Jose&to=Work (Android app) or <page>?kind=morning&stops=...&to=... (browser).
+  function tripLink(url) {
+    var q = '';
+    try { var i = String(url).indexOf('?'); q = i >= 0 ? String(url).slice(i + 1).split('#')[0] : ''; } catch (e) { return; }
+    var pr = {};
+    q.split('&').forEach(function (kv) {
+      var j = kv.indexOf('='); if (j < 1) return;
+      try { pr[kv.slice(0, j)] = decodeURIComponent(kv.slice(j + 1).replace(/\+/g, ' ')); } catch (e) { }
+    });
+    var want = String(pr.stops || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    var toName = String(pr.to || '').trim();
+    if (!want.length || !toName) { flash('That trip link is incomplete', true, 4000); return; }
+    if (steps) { flash('Finish or exit the current trip first', true, 4000); return; }
+    var places = getPlaces();
+    function find(n) { var k = n.toLowerCase(); for (var i = 0; i < places.length; i++) if (String(places[i].name).toLowerCase() === k) return places[i]; return null; }
+    resetStops();
+    var missing = [];
+    want.slice(0, MAX_STOPS).forEach(function (n) {
+      var pl = find(n);
+      if (!pl) { missing.push(n); return; }
+      addStop();
+      var st = stops[stops.length - 1];
+      st.input.value = pl.name; st.pt = L.latLng(parseFloat(pl.lat), parseFloat(pl.lon));
+      st.input.blur();
+    });
+    resultsEl.innerHTML = '';
+    drawStopMarkers(); renumberStops();
+    var dest = find(toName);
+    if (!dest) missing.push(toName);
+    else { toPt = L.latLng(parseFloat(dest.lat), parseFloat(dest.lon)); toEl.value = dest.name; }
+    fromPt = null; fromEl.value = MY_LOC;
+    if (want.length > MAX_STOPS) missing.push('(only ' + MAX_STOPS + ' stops fit)');
+    if (missing.length) { flash('Save these places first (⭐): ' + missing.join(', '), true, 9000); return; }
+    flash((pr.kind === 'evening' ? 'Evening' : pr.kind === 'morning' ? 'Morning' : 'Trip') + ' run: ' + want.length + ' stops', false, 4000);
+    var tok = ++tripTok;
+    (function tryGo(n) {          // cold start: wait up to 30 s for the first GPS fix, then preview the route
+      if (tok !== tripTok || steps) return;
+      if (curFix()) { go(); return; }
+      if (n <= 0) { flash('Stops filled. Tap Go when GPS is ready', false, 8000); return; }
+      setStatus('Waiting for GPS…');
+      setTimeout(function () { tryGo(n - 1); }, 1000);
+    })(30);
+  }
+  var tripTok = 0;
+  window.ybTripLink = tripLink;
+  setTimeout(function () {      // a link opened in the browser: ?kind=...&stops=...&to=...
+    try {
+      if (/[?&]stops=/.test(location.search) && /[?&]to=/.test(location.search)) {
+        var u = location.href; try { history.replaceState(null, '', location.pathname); } catch (e) { }
+        tripLink(u);
+      }
+    } catch (e) { }
+  }, 900);
 
   function go() {
     clearTimeout(liveTimer); hideGoingCard();
