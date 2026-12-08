@@ -1,6 +1,6 @@
 {
- "ver": "v21zzzz",
- "seq": 29,
+ "ver": "v21zzzzz",
+ "seq": 30,
  "minBinary": 28,
  "files": {
   "index.html": {
@@ -8,16 +8,16 @@
    "size": 3674
   },
   "app.js": {
-   "sha": "10863e3c1a81bf055e701d790b7616b7977f3e57b857db840e654cbf03efcb1d",
-   "size": 193683
+   "sha": "94a3a8e7d682405ffcf2f9a58f3c6c1105101a8bf5ddc8a6f6ddf1e2770653fc",
+   "size": 196949
   },
   "style.css": {
    "sha": "374526303ebfb9e4c5e43ffbccc55f067de6ae66f70d1c7c755f1ff38b01b006",
    "size": 26254
   },
   "native-bridge.js": {
-   "sha": "1011eed025fb357f46662b20a457890f2c08c55c9af2314b5a31e4fbd10c7eae",
-   "size": 25982
+   "sha": "c4a4f46f308a346cd97f493ad0cf47b03c94df5e4f3e4d2717055d17f66c4138",
+   "size": 26564
   },
   "manifest.webmanifest": {
    "sha": "bf5b5ae1600aa95296a69646f3b0471b229c9b7ac1a82923abb9c91fcf25078b",

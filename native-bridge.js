@@ -17,6 +17,13 @@
   function dbg(s) { try { P.log({ line: String(s) }).catch(function () {}); } catch (e) {} }
   dbg('page start, hidden=' + document.hidden);
   document.addEventListener('visibilitychange', function () { dbg('page ' + document.visibilityState); });
+  // v2.14: trip links (ybmaps://trip?...) made by the Dashboard. The phone keeps the link; the page asks for it at start and whenever it comes back.
+  window.__ybLink = function () {
+    if (!window.ybTripLink) return;
+    try { P.takeLink().then(function (r) { if (r && r.url) { dbg('trip link opened'); if (window.ybTripLink) window.ybTripLink(r.url); } }).catch(function () {}); } catch (e) {}
+  };
+  setTimeout(window.__ybLink, 1500); setTimeout(window.__ybLink, 4000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) window.__ybLink(); });
   window.__ybDbg = dbg;    // the app's voice queue writes its decisions to the same log (scripts/patch-www.py)
   // in-app update of the web files (NavPlugin ota*; the page's Settings panel uses these)
   window.__ybOta = {
