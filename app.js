@@ -1563,7 +1563,7 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 71</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 72</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('movetoggle').addEventListener('click', function () {
@@ -2311,6 +2311,7 @@
   function sayStep(st, when, phrase) {
     speak(function () {
       if (!steps || steps[stepIdx] !== st) return null;      // already past it, or the route changed
+      if (st.type === 'stop' && st.ref && st.ref.done) return null;   // v72: the stop was already counted reached (within 50 m): no "Stop at X now" after "Stop reached"
       if (when !== 'far') return phrase;
       var d = distM(lastLatLng.lat, lastLatLng.lng, st.lat, st.lon);
       if (d < 100) return null;                              // too close now: the "now" message covers it
