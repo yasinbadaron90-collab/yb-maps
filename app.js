@@ -727,6 +727,10 @@
   var MY_LOC = 'My location';
   var hereEl = document.getElementById('here');
   var lastKmh = null, lastFixT = 0;
+  // v73: a GPS fix older than 2 min is not 'here' any more (indoors, or GPS stopped after arrival): drivelog_17 + screenshot 8 Dec 18:15,
+  // the app said '10 m' from Astron and 'You are already here' while the phone was at home. curFix() is the fix only while it is fresh.
+  var FIX_STALE_MS = 120000;
+  function curFix() { return lastLatLng && Date.now() - lastFixT < FIX_STALE_MS ? lastLatLng : null; }
   function isStopped() { return lastKmh != null && lastKmh < 5 && Date.now() - lastFixT < 5000; }   // unknown counts as moving
   var lastLatLng = null;       // latest GPS fix
   var fromPt = null;           // null = use my GPS position
@@ -1045,7 +1049,7 @@
       })
       .then(function (list) {
         if (!alive()) return;
-        if (biasLL()) {
+        if (curFix()) {
           list.forEach(function (r) {
             r._dist = distM(biasLL().lat, biasLL().lng, parseFloat(r.lat), parseFloat(r.lon));
           });
@@ -1099,7 +1103,7 @@
           return {
             display_name: name ? name + ', ' + addr : addr,
             lat: r.position.lat, lon: r.position.lon,
-            _dist: biasLL() ? distM(biasLL().lat, biasLL().lng, r.position.lat, r.position.lon) : null
+            _dist: curFix() ? distM(biasLL().lat, biasLL().lng, r.position.lat, r.position.lon) : null
           };
         });
         both.osm.forEach(function (r) {
@@ -1111,7 +1115,7 @@
           if (dup) return;
           out.push({
             display_name: r.display_name, lat: la, lon: lo,
-            _dist: biasLL() ? distM(biasLL().lat, biasLL().lng, la, lo) : null
+            _dist: curFix() ? distM(biasLL().lat, biasLL().lng, la, lo) : null
           });
         });
         rankResults(text, out);
@@ -1150,7 +1154,7 @@
         var addr = (r.address && r.address.freeformAddress) || '';
         var name = r.poi && r.poi.name;
         return { display_name: name ? name + ', ' + addr : addr, lat: r.position.lat, lon: r.position.lon,
-                 _dist: b ? distM(b.lat, b.lng, r.position.lat, r.position.lon) : null };
+                 _dist: curFix() ? distM(lastLatLng.lat, lastLatLng.lng, r.position.lat, r.position.lon) : null };   // v73: distance only from a fresh fix (b is just the search bias)
       });
       rankResults(text, out);
       showResults(out.slice(0, 8), onPick);
@@ -1323,7 +1327,7 @@
           var out = [];
           named.concat(near).forEach(function (r) {
             if (out.some(function (o) { return o.display_name.split(',')[0] === r.display_name.split(',')[0] && distM(o.lat, o.lon, r.lat, r.lon) < 80; })) return;
-            if (biasLL()) r._dist = distM(biasLL().lat, biasLL().lng, r.lat, r.lon);   // shown: how far from me
+            if (curFix()) r._dist = distM(biasLL().lat, biasLL().lng, r.lat, r.lon);   // shown: how far from me
             out.push(r);
           });
           if (!out.length) return plain();
@@ -1532,7 +1536,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21zzz', YB_WEB_SEQ = 28;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21zzzz', YB_WEB_SEQ = 29;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1603,7 +1607,7 @@
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 72' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 73' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
@@ -1884,7 +1888,7 @@
       d.appendChild(left);
       var right = document.createElement('span');
       right.className = 'res-right';
-      if (lastLatLng) {
+      if (curFix()) {
         var dist = document.createElement('span');
         dist.className = 'res-dist';
         dist.textContent = fmtDist(distM(lastLatLng.lat, lastLatLng.lng, p.lat, p.lon));
@@ -1930,7 +1934,7 @@
     here.className = 'chip';
     here.textContent = '⭐ Save where I am';
     here.addEventListener('click', function () {
-      if (!lastLatLng) { flash('Waiting for GPS…', false, 3000); return; }
+      if (!curFix()) { flash('Waiting for GPS…', false, 3000); return; }
       showNamePicker(lastLatLng.lat, lastLatLng.lng, '');
     });
     wrap.appendChild(here);
@@ -1963,7 +1967,7 @@
       t.textContent = '⭐ ' + p.name;
       left.appendChild(t);
       d.appendChild(left);
-      if (lastLatLng) {
+      if (curFix()) {
         var dist = document.createElement('span');
         dist.className = 'res-dist';
         dist.textContent = fmtDist(distM(lastLatLng.lat, lastLatLng.lng, p.lat, p.lon));
@@ -2048,7 +2052,7 @@
     }
     if (!toText) { toEl.focus(); flash('Choose a destination first: type a place, or pick a saved one.', false, 4000); return; }
     if (!toPt) { var gtxt = toText; search(toText, pickTo); if (!googleLink(gtxt) && !splitAreaQuery(gtxt)) goAutoText = gtxt; return; }
-    var start = fromPt || lastLatLng || roughStart();
+    var start = fromPt || curFix() || roughStart();
     if (!start) { setStatus('Waiting for GPS…'); return; }
     routeFromGps = !fromPt;
     drawRoute(start, toPt, false);
@@ -3490,7 +3494,7 @@
   var firstFix = true;
 
   var roughLL = null, roughLLAt = 0, roughAcc = 9999;
-  function roughStart() { return (!lastLatLng && roughLL && Date.now() - roughLLAt < 120000 && roughAcc <= 150) ? roughLL : null; }   // v21h: route can start from a fresh rough fix
+  function roughStart() { return (!curFix() && roughLL && Date.now() - roughLLAt < 120000 && roughAcc <= 150) ? roughLL : null; }   // v21h: route can start from a fresh rough fix
   function biasLL() { return lastLatLng || (Date.now() - roughLLAt < 600000 ? roughLL : null); }   // search bias only
   function roughPosition(pos) {   // Android app (v19)
     var c = pos.coords, rl = L.latLng(c.latitude, c.longitude);
