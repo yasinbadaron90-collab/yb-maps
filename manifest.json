@@ -1,6 +1,6 @@
 {
- "ver": "v21zz",
- "seq": 27,
+ "ver": "v21zzz",
+ "seq": 28,
  "minBinary": 28,
  "files": {
   "index.html": {
@@ -8,8 +8,8 @@
    "size": 3674
   },
   "app.js": {
-   "sha": "cdad22e87a446b820a425281e4c4ef875af5804511a300778f3e467cc823cc4d",
-   "size": 193019
+   "sha": "8f365f33db18523f6f4b8deb0567e8289f25c977160bf16844fe468fd4bd7f50",
+   "size": 193190
   },
   "style.css": {
    "sha": "374526303ebfb9e4c5e43ffbccc55f067de6ae66f70d1c7c755f1ff38b01b006",

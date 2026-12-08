@@ -1532,7 +1532,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21zz', YB_WEB_SEQ = 27;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21zzz', YB_WEB_SEQ = 28;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1603,7 +1603,7 @@
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 71' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 72' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
@@ -2360,6 +2360,7 @@
   function sayStep(st, when, phrase) {
     speak(function () {
       if (!steps || steps[stepIdx] !== st) return null;      // already past it, or the route changed
+      if (st.type === 'stop' && st.ref && st.ref.done) return null;   // v72: the stop was already counted reached (within 50 m): no "Stop at X now" after "Stop reached"
       if (when !== 'far') return phrase;
       var d = distM(lastLatLng.lat, lastLatLng.lng, st.lat, st.lon);
       if (d < 100) return null;                              // too close now: the "now" message covers it
