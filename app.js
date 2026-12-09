@@ -1567,7 +1567,7 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 75</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 76</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('movetoggle').addEventListener('click', function () {
@@ -2033,7 +2033,7 @@
     flash((pr.kind === 'evening' ? 'Evening' : pr.kind === 'morning' ? 'Morning' : 'Trip') + ' run: ' + want.length + ' stops', false, 4000);
     (function tryGo(n) {          // cold start: wait up to 30 s for the first GPS fix, then preview the route
       if (tok !== tripTok || steps) return;
-      if (curFix()) { go(); return; }
+      if (curFix() || (typeof roughStart === 'function' && roughStart())) { go(); return; }   // v76: a fresh rough (Wi-Fi/cell) fix is enough for the preview, like Go
       if (n <= 0) { flash('Stops filled. Tap Go when GPS is ready', false, 8000); return; }
       setStatus('Waiting for GPS…');
       setTimeout(function () { tryGo(n - 1); }, 1000);
@@ -2120,7 +2120,8 @@
   var said = {};        // which announcements were already spoken for stepIdx
 
   // One message at a time, so a new one does not cut off the one playing. A turn "now" cannot wait: it
-  // interrupts anything, and an interrupted camera warning or other message is said again afterwards.
+  // interrupts anything (unless it is no longer true); an interrupted camera warning, or a message that had
+  // barely started, is said again once afterwards (v76).
   // A newer turn also interrupts an older turn or "faster route". `text` may be a function, asked when
   // it is its turn to be spoken (null = no longer true, skip it).
   var SAY_RANK = { now: 4, turn: 3, dest: 3, cam: 2, info: 1, route: 0 };
@@ -2139,8 +2140,12 @@
       var old = sayNow.kind;
       if (Date.now() >= sayNow.deadline) sayDrop();
       else if (isTurn && (old === 'turn' || old === 'now' || old === 'dest' || old === 'route')) sayDrop();
-      else if (kind === 'now') {                     // say the interrupted one again afterwards
-        sayQueue.push({ kind: old, text: sayNow.text, at: Date.now(), maxWait: sayNow.maxWait });
+      else if (kind === 'now' && (typeof text !== 'function' || text())) {   // v76: a "now" that is no longer true cuts nothing
+        // say the interrupted one again afterwards, once: a camera warning always, anything else only if it had barely started
+        // (drivelog_18: "Stop reached, Astron Energy" was cut twice and said 3 times)
+        if (!sayNow.again && (old === 'cam' || Date.now() - (sayNow.started || 0) < 1500)) {
+          sayQueue.push({ kind: old, text: sayNow.text, at: Date.now(), maxWait: sayNow.maxWait, again: true });
+        }
         sayDrop();
       }
     }
@@ -2191,6 +2196,7 @@
         }.bind(null, m, words.length);
         sayTimer(m, 4000 + words.length * 150);
         m.u = u;                  // keep a reference, or Chrome may never fire onend
+        m.started = Date.now();
         sayNow = m;
         window.speechSynthesis.cancel();
         window.speechSynthesis.speak(u);
@@ -2345,7 +2351,7 @@
     if (!isLast) {
       if (st.type === 'stop') {
         if (st._min == null || d < st._min) st._min = d;
-        reached = d < 40 || (st._min < 150 && d > st._min + 80);
+        reached = d < 40 || (st._min < 150 && d > st._min + 80) || !!(st.ref && st.ref.done);   // v76: already counted reached (markStopDone)
       } else {
         reached = d < 25;
       }
