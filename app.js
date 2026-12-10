@@ -10,7 +10,16 @@
   // a real one gave an error page (its database missing), so it may recover; a failing server costs one fast request.
   var OVERPASS_URLS = [
     'https://overpass-api.de/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter'
+    // v77: checked 10 Dec from the work sandbox with a real query: maps.mail.ru answered real JSON (CORS open); kumi.systems and
+    // overpass.private.coffee both gave the same "osm3s_osm_base: No such file" error page (same broken backend). So mail.ru goes second.
+    'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    // v77 (drivelog_19, 9 Dec): overpass-api.de gave 502 or a 15 s time-out all day; kumi.systems answered HTTP 200 with
+    // an error page ("open64 ... osm3s_osm_base: No such file", its database is missing). Two more public servers are
+    // tried last. NOT checked from a phone: they could not be reached from the work sandbox either, so they may be dead
+    // too (a dead one costs one failed request, never a wait: the first good answer wins).
+    'https://overpass.osm.jp/api/interpreter',
+    'https://overpass.openstreetmap.ru/api/interpreter'
   ];
   var LIMIT_REFETCH_M = 150;     // re-fetch the road list after moving this far from where it was fetched
   var LIMIT_MIN_INTERVAL_MS = 3000;
@@ -282,7 +291,7 @@
   }
 
   // Ask the OSM data servers one after another, 2.5 s apart; the first good answer wins and the others are stopped.
-  // A server that fails is asked last for a while (1 min after a slow answer, 5 min after an error), never dropped,
+  // A server that fails is asked last for a while (1 min after a slow answer, 5 min after an error, 30 min after an error web page), never dropped,
   // so a recovered one is found again. An answer whose "remark" reports an error (Overpass ran out of time or memory)
   // counts as a failure, not as "no roads here".
   var ovBadUntil = {};
@@ -316,7 +325,10 @@
         }).catch(function (e) {
           if (done) return;
           var slow = e && e.name === 'AbortError';
-          ovBadUntil[i] = Date.now() + (slow ? 60000 : 300000);
+          // v77: a server that answers with a web page instead of data (SyntaxError, e.g. kumi.systems with its database
+          // missing) is left alone for 30 min, not 5: it will not mend within the drive
+          var page = e && e.name === 'SyntaxError';
+          ovBadUntil[i] = Date.now() + (slow ? 60000 : (page ? 1800000 : 300000));
           dlog('overpass server ' + (i + 1) + ' failed: ' + String(e && (e.name + ' ' + e.message)).slice(0, 70));
           fails++;
           if (fails >= order.length) {
@@ -722,6 +734,17 @@
   document.getElementById('edit-trip').addEventListener('click', function () {
     editingTrip = !editingTrip;
     syncBarMode();
+  });
+
+  // v78: live location for the person being picked up. Google Maps has no link that opens its share screen, so this
+  // opens Google Maps and says the three taps. Nothing is sent from here and no server is involved.
+  document.getElementById('share-live').addEventListener('click', function () {
+    var nx = viaList()[0];
+    var nm = nx && nx.input ? nx.input.value.trim() : '';
+    flash('In Google Maps: tap the blue dot, Share location, pick ' + (nm || 'the person'), false, 8000);
+    setTimeout(function () {
+      window.location.href = 'https://www.google.com/maps/@?api=1&map_action=map';
+    }, 2500);
   });
 
   var MY_LOC = 'My location';
@@ -1536,7 +1559,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21zzzzzzz', YB_WEB_SEQ = 32;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21zzzzzzzz', YB_WEB_SEQ = 33;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1607,7 +1630,7 @@
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 76' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 78' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
@@ -3166,6 +3189,11 @@
   // Either way the route is worked out again from here (the remaining stops, then the destination). A stop the car
   // never came within 300 m of and is now past on the route: a reroute (which leads back to it), as when off the route.
   var STOP_WAIT_M = 150, STOP_WAIT_MS = 20000, STOP_NEAR_M = 300, STOP_AWAY_M = 150;
+  // v77 (drivelog_19, Shireen 16:50): two quick "moving away from the route" reroutes within 20 s while pulling up to the
+  // stop, each with the stop still in it, sent the car round the block ("turn right onto Geelhout Road", then "turn left
+  // onto Geelhout Road") until the stop was counted at 50 m. Within this distance of the next stop the quick rule is held;
+  // the plain rule (more than 50 m off the route for 4 s) and the stop rules still work.
+  var STOP_HOLD_M = 150;
   var stopWait = null, stopRerouteDue = false, stopAlongC = null;
   // where the stop's own step is on the route: the steps are walked in order (as skipTurnsBehind does), so a route that
   // passes near the stop earlier (and loops round to reach it) does not count that earlier pass. Cached per route.
@@ -3274,6 +3302,7 @@
     updateProgress(lat, lon);
     noteKept(lat, lon);
     var fast = fastCheck(lat, lon, coords, stamp);
+    if (fast && nx && nx.pt && distM(lat, lon, nx.pt.lat, nx.pt.lng) < STOP_HOLD_M) fast = false;   // v77
     var p = { lat: lat, lon: lon }, min = Infinity;
     for (var i = 0; i < routePts.length - 1; i++) {
       var d = distToSegM(p, routePts[i], routePts[i + 1]);
