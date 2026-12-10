@@ -551,3 +551,8 @@ html, body {
   #bar.driving #trip-rest { font-size: 15px; font-weight: 500; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+/* v24: Settings title row stays on top while the panel scrolls, with a close button */
+.settings .sethead { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; padding: 6px 4px 8px 8px; margin: -2px -2px 4px; background: #fff; font-size: 18px; font-weight: 700; color: #202124; touch-action: none; }
+.settings .sethead button { flex: none; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: #f1f3f4; color: #3c4043; display: flex; align-items: center; justify-content: center; }
+.results:has(.settings) { overscroll-behavior: contain; }

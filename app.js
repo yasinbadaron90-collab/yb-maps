@@ -1558,7 +1558,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v79b', YB_WEB_SEQ = 37;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v79c', YB_WEB_SEQ = 38;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1598,6 +1598,7 @@
     box.className = 'settings';
     var has = !!getKey();
     box.innerHTML =
+      '<div class="sethead"><span>Settings</span><button id="set-close" type="button" aria-label="Close settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>' +
       (window.__ybOta ? '<div class="sec">Update</div><div class="otacard"><div class="otarow"><span id="otamsg" class="otasub">Web files ' + YB_WEB_VER + '</span>' +
         '<button id="otabtn" type="button" class="otabtn">\u2B07 Check</button></div>' +
         '<button id="otareset" type="button" class="otalink">Back to the built-in version</button></div>' : '') +
@@ -1632,6 +1633,13 @@
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 79' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
+    // v24: Settings can always be closed: the X, a swipe on the Settings title, or a tap on the map
+    (function () {
+      var sh = box.querySelector('.sethead'), ty = null;
+      document.getElementById('set-close').addEventListener('click', function () { resultsEl.innerHTML = ''; });
+      sh.addEventListener('touchstart', function (e) { ty = e.touches[0].clientY; }, { passive: true });
+      sh.addEventListener('touchend', function (e) { if (ty !== null && Math.abs(e.changedTouches[0].clientY - ty) > 40) resultsEl.innerHTML = ''; ty = null; });
+    })();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('movetoggle').addEventListener('click', function () {
       var open = document.getElementById('movepanel').classList.toggle('hidden') === false;
