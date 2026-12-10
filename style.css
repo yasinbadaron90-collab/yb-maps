@@ -91,6 +91,8 @@ html, body {
 #trip-late:empty { display: none; }
 @media (max-width: 380px) {          /* narrow phones: buttons stay 48 px, the gaps and small text give way */
   .trip, .trip-btns { gap: 3px; }
+  .bar .trip button { width: 42px; height: 42px; }   /* v78: four buttons now (share-live added) */
+  #trip-eta { font-size: 21px; }
   #trip-rest, #trip-late { font-size: 11.5px; letter-spacing: -0.2px; }
 }
 

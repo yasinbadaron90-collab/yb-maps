@@ -734,6 +734,17 @@
     syncBarMode();
   });
 
+  // v78: live location for the person being picked up. Google Maps has no link that opens its share screen, so this
+  // opens Google Maps and says the three taps. Nothing is sent from here and no server is involved.
+  document.getElementById('share-live').addEventListener('click', function () {
+    var nx = viaList()[0];
+    var nm = nx && nx.input ? nx.input.value.trim() : '';
+    flash('In Google Maps: tap the blue dot, Share location, pick ' + (nm || 'the person'), false, 8000);
+    setTimeout(function () {
+      window.location.href = 'https://www.google.com/maps/@?api=1&map_action=map';
+    }, 2500);
+  });
+
   var MY_LOC = 'My location';
   var hereEl = document.getElementById('here');
   var lastKmh = null, lastFixT = 0;
@@ -1579,7 +1590,7 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 77</p>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 78</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('movetoggle').addEventListener('click', function () {
