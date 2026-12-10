@@ -569,3 +569,26 @@ html, body {
 @media (prefers-reduced-motion: reduce) { .results:has(.settings) { transition: none; } }
 #bar:has(.settings) { z-index: 1500; }
 #bar:has(.settings) ~ #yb-col, body:has(.results .settings) #yb-col { visibility: hidden; }
+
+/* v26: saved places row (swipe left/right) under the destination field, like Google Maps */
+.results .placerow { display: flex; overflow-x: auto; overflow-y: hidden; touch-action: pan-x; scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; scrollbar-width: none; margin: 0 -10px; padding: 2px 10px 6px; border-bottom: 1px solid #eef1f5; }
+.results .placerow::-webkit-scrollbar { display: none; }
+.pcard { flex: none; scroll-snap-align: start; display: flex; align-items: center; gap: 10px; min-width: 150px; max-width: 220px; padding: 8px 12px 8px 4px; margin-right: 6px; border-right: 1px solid #eef1f5; color: #202124; border-radius: 14px; }
+.pcard:active { background: #f1f3f4; }
+.pico { flex: none; width: 40px; height: 40px; border-radius: 50%; background: #dff0f1; display: flex; align-items: center; justify-content: center; }
+.pico svg { width: 20px; height: 20px; fill: #0b4f58; }
+.pcard .ptx { min-width: 0; display: flex; flex-direction: column; }
+.pcard .ptx b { font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pcard .ptx small { font-size: 13px; color: #5f6368; }
+.bar .pcard .saved-del { flex: none; width: 26px; height: 26px; padding: 0; margin-left: 2px; border: 0; border-radius: 50%; background: transparent; color: #9aa0a6; font-size: 13px; }
+
+/* v27: result rows line up the same whether or not there is a picture or a distance; the picture keeps its space while it loads */
+.results div.res { justify-content: flex-start; }
+.results .res-name { flex: 1 1 auto; text-align: left; }
+.results .res .res-dist { margin-left: auto; }
+.results .res .pico { flex: none; width: 40px; height: 40px; border-radius: 50%; background: #e8eaed; display: flex; align-items: center; justify-content: center; }
+.results .res.pm .pico { background: #dff0f1; }
+.results .res .pico svg { width: 20px; height: 20px; fill: #5f6368; }
+.results .res.pm .pico svg { fill: #0b4f58; }
+.results .res .place-pic { flex: none; width: 72px; height: 54px; object-fit: cover; border-radius: 10px; background: #e8eaed; }
+.results .res.pm small { color: #5f6368; }

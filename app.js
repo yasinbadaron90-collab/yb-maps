@@ -887,6 +887,18 @@
   }
   // v62: a picture of the place (satellite view from Esri, free) so you can tell it is the right one; shown on every result row and on
   // the "Going to X" card. Not shown offline; a failed picture just disappears.
+  var PLACE_ICO = {   // v27: shared by the saved-places row, the typed matches and plain result rows
+    home: '<path d="M12 3.2 3.5 10.6V20h5.8v-5.4h5.4V20h5.8v-9.4z"/>',
+    work: '<path d="M9 4h6a1.5 1.5 0 0 1 1.5 1.5V7H20a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h3.5V5.5A1.5 1.5 0 0 1 9 4zm0 1.5V7h6V5.5z"/>',
+    pin: '<path d="M12 2.5a6.5 6.5 0 0 0-6.5 6.5c0 4.9 6.5 12.5 6.5 12.5S18.5 13.9 18.5 9A6.5 6.5 0 0 0 12 2.5zm0 8.9A2.4 2.4 0 1 1 12 6.6a2.4 2.4 0 0 1 0 4.8z"/>'
+  };
+  function placeIco(name, cls) {
+    var nm = String(name || '').trim(), key = /^home\b/i.test(nm) ? 'home' : /^work\b|office/i.test(nm) ? 'work' : 'pin';
+    var ic = document.createElement('span');
+    ic.className = cls || 'pico';
+    ic.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + PLACE_ICO[key] + '</svg>';
+    return ic;
+  }
   function placePic(r, w, h) {
     var la = parseFloat(r.lat), lo = parseFloat(r.lon), dl = 0.0016, dn = dl * (w / h) / Math.max(0.2, Math.cos(la * Math.PI / 180));
     var img = document.createElement('img');
@@ -894,7 +906,7 @@
     img.src = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?bbox=' +
       (lo - dn).toFixed(6) + ',' + (la - dl).toFixed(6) + ',' + (lo + dn).toFixed(6) + ',' + (la + dl).toFixed(6) +
       '&bboxSR=4326&imageSR=4326&size=' + (w * 2) + ',' + (h * 2) + '&format=jpg&f=image';
-    img.onerror = function () { img.remove(); };
+    img.onerror = function () { img.style.visibility = 'hidden'; };   // v27: keep its space so the rows do not jump
     return img;
   }
   var goingCard = null, goingTimer = null;
@@ -935,6 +947,7 @@
       return;
     }
     var hasPic = false;
+    if (onPick === pickTo && document.activeElement === toEl) appendSavedMatches(toEl.value);
     list.forEach(function (r) {
       var d = document.createElement('div');
       d.className = 'res';
@@ -949,6 +962,7 @@
       left.appendChild(rest);
       d.appendChild(left);
       if (navigator.onLine !== false && list.indexOf(r) < 4) { d.insertBefore(placePic(r, 72, 54), left); hasPic = true; }
+      else d.insertBefore(placeIco('', 'pico'), left);
       if (r._dist != null) {
         var dist = document.createElement('span');
         dist.className = 'res-dist';
@@ -1558,7 +1572,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v79d', YB_WEB_SEQ = 39;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v79e', YB_WEB_SEQ = 40;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1942,48 +1956,85 @@
     });
   }
 
+  // v27: while typing, saved places that match come first (Home, Work...), straight away, before any online suggestion
+  function savedMatches(t) {
+    t = String(t || '').trim().toLowerCase();
+    if (!t) return [];
+    return getPlaces().filter(function (p) {
+      var n = String(p.name || '').toLowerCase();
+      return n.indexOf(t) === 0 || n.split(/\s+/).some(function (w) { return w.indexOf(t) === 0; }) || (t.length > 2 && n.indexOf(t) > -1);
+    }).slice(0, 3);
+  }
+  function appendSavedMatches(t) {
+    var m = savedMatches(t);
+    m.forEach(function (p) {
+      var d = document.createElement('div');
+      d.className = 'res pm';
+      d.appendChild(placeIco(p.name, 'pico'));
+      var left = document.createElement('span');
+      left.className = 'res-name';
+      var b = document.createElement('b'); b.textContent = p.name;
+      var sm = document.createElement('small'); sm.textContent = 'Saved place';
+      left.appendChild(b); left.appendChild(sm);
+      d.appendChild(left);
+      if (curFix()) {
+        var dist = document.createElement('span');
+        dist.className = 'res-dist';
+        dist.textContent = fmtDist(distM(lastLatLng.lat, lastLatLng.lng, p.lat, p.lon));
+        d.appendChild(dist);
+      }
+      d.addEventListener('click', function () { resultsEl.innerHTML = ''; toPt = L.latLng(p.lat, p.lon); toEl.value = p.name; go(); });
+      resultsEl.appendChild(d);
+    });
+    return m.length;
+  }
   function showNearbyChips() {
     if (toEl.value.trim() || routePts) return;
     resultsEl.innerHTML = '';
 
     var places = getPlaces();
-    places.forEach(function (p, i) {
-      var d = document.createElement('div');
-      d.className = 'res';
-      var left = document.createElement('span');
-      left.className = 'res-name';
-      var t = document.createElement('b');
-      t.textContent = '⭐ ' + p.name;
-      left.appendChild(t);
-      d.appendChild(left);
-      var right = document.createElement('span');
-      right.className = 'res-right';
-      if (curFix()) {
-        var dist = document.createElement('span');
-        dist.className = 'res-dist';
-        dist.textContent = fmtDist(distM(lastLatLng.lat, lastLatLng.lng, p.lat, p.lon));
-        right.appendChild(dist);
-      }
-      var del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'saved-del';
-      del.setAttribute('aria-label', 'Remove ' + p.name);
-      del.textContent = '✕';
-      del.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        if (!confirm('Remove “' + p.name + '”?')) return;
-        var l = getPlaces(); l.splice(i, 1); setPlaces(l);
-        showNearbyChips();
+    // v26: saved places are a swipeable row of cards right under the search field (Google Maps style)
+    if (places.length) {
+      var row = document.createElement('div');
+      row.className = 'placerow';
+      places.forEach(function (p, i) {
+        var nm = String(p.name || '').trim();
+        var d = document.createElement('div');
+        d.className = 'pcard';
+        d.setAttribute('role', 'button');
+        d.appendChild(placeIco(nm));
+        var tx = document.createElement('span');
+        tx.className = 'ptx';
+        var t = document.createElement('b');
+        t.textContent = nm;
+        tx.appendChild(t);
+        if (curFix()) {
+          var dist = document.createElement('small');
+          dist.textContent = fmtDist(distM(lastLatLng.lat, lastLatLng.lng, p.lat, p.lon));
+          tx.appendChild(dist);
+        }
+        d.appendChild(tx);
+        var del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'saved-del';
+        del.setAttribute('aria-label', 'Remove ' + nm);
+        del.textContent = '\u2715';
+        del.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          if (!confirm('Remove \u201c' + nm + '\u201d?')) return;
+          var l = getPlaces(); l.splice(i, 1); setPlaces(l);
+          showNearbyChips();
+        });
+        d.appendChild(del);
+        d.addEventListener('click', function () {
+          toPt = L.latLng(p.lat, p.lon);
+          toEl.value = p.name;
+          go();
+        });
+        row.appendChild(d);
       });
-      right.appendChild(del);
-      d.appendChild(right);
-      d.addEventListener('click', function () {
-        toPt = L.latLng(p.lat, p.lon);
-        toEl.value = p.name;
-        go();
-      });
-      resultsEl.appendChild(d);
-    });
+      resultsEl.appendChild(row);
+    }
 
     var wrap = document.createElement('div');
     wrap.className = 'chips';
@@ -2205,6 +2256,11 @@
     clearTimeout(liveTimer); liveLast = '';
     var t = toEl.value.trim();
     if (liveShown && (t.length < 3 || googleLink(t) || splitAreaQuery(t))) { liveShown = false; if (t.length < 3) showNearbyChips(); else resultsEl.innerHTML = ''; }
+    // v27: saved places that match show at once, from the first letter
+    if (resultsEl.querySelector('.settings')) { /* Settings sheet open: leave it alone */ }
+    else if (!t) { showNearbyChips(); }
+    else if (savedMatches(t).length && !googleLink(t)) { resultsEl.innerHTML = ''; appendSavedMatches(t); }
+    else if (t.length < 3 && resultsEl.querySelector('.res, .chips, .placerow')) resultsEl.innerHTML = '';
     if (t.length >= 3) liveTimer = setTimeout(function () { if (toEl.value.trim() === t && document.activeElement === toEl) liveSuggest(t, pickTo); }, 400);
   });
   goEl.addEventListener('click', go);
