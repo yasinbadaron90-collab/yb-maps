@@ -1558,7 +1558,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v79c', YB_WEB_SEQ = 38;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v79d', YB_WEB_SEQ = 39;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1592,13 +1592,14 @@
   }
   function showSettings() {
     // tap the cog again to hide the panel
-    if (resultsEl.querySelector('.settings')) { resultsEl.innerHTML = ''; return; }
+    if (resultsEl.querySelector('.settings')) { resultsEl.classList.remove('full', 'drag'); resultsEl.style.transform = ''; resultsEl.innerHTML = ''; return; }
+    resultsEl.classList.remove('full', 'drag'); resultsEl.style.transform = '';
     resultsEl.innerHTML = '';
     var box = document.createElement('div');
     box.className = 'settings';
     var has = !!getKey();
     box.innerHTML =
-      '<div class="sethead"><span>Settings</span><button id="set-close" type="button" aria-label="Close settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>' +
+      '<div class="sethead"><div class="setgrab" aria-hidden="true"></div><span>Settings</span><button id="set-close" type="button" aria-label="Close settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>' +
       (window.__ybOta ? '<div class="sec">Update</div><div class="otacard"><div class="otarow"><span id="otamsg" class="otasub">Web files ' + YB_WEB_VER + '</span>' +
         '<button id="otabtn" type="button" class="otabtn">\u2B07 Check</button></div>' +
         '<button id="otareset" type="button" class="otalink">Back to the built-in version</button></div>' : '') +
@@ -1633,12 +1634,51 @@
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 79' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
-    // v24: Settings can always be closed: the X, a swipe on the Settings title, or a tap on the map
+    // v25: Settings is a bottom sheet: drag the handle/title down to close, up to fill the screen; also pull down from the top of the list, or swipe up from the very bottom edge
     (function () {
-      var sh = box.querySelector('.sethead'), ty = null;
-      document.getElementById('set-close').addEventListener('click', function () { resultsEl.innerHTML = ''; });
-      sh.addEventListener('touchstart', function (e) { ty = e.touches[0].clientY; }, { passive: true });
-      sh.addEventListener('touchend', function (e) { if (ty !== null && Math.abs(e.changedTouches[0].clientY - ty) > 40) resultsEl.innerHTML = ''; ty = null; });
+      var sh = box.querySelector('.sethead'), sheet = resultsEl, y0 = null, dy = 0, t0 = 0, mode = '';
+      function close() { sheet.classList.remove('drag', 'full'); sheet.style.transform = ''; resultsEl.innerHTML = ''; }
+      document.getElementById('set-close').addEventListener('click', close);
+      function start(e, m) { y0 = e.touches[0].clientY; dy = 0; t0 = Date.now(); mode = m; }
+      function move(e) {
+        if (y0 === null) return;
+        dy = e.touches[0].clientY - y0;
+        if (mode === 'body' && sheet.scrollTop > 0) { y0 = e.touches[0].clientY; dy = 0; return; }
+        if (mode === 'body' && dy <= 0) return;
+        sheet.classList.add('drag');
+        if (dy > 0) sheet.style.transform = 'translateY(' + dy + 'px)';
+        else if (!sheet.classList.contains('full')) sheet.style.transform = 'translateY(' + Math.max(dy, -60) + 'px)';
+        if (e.cancelable) e.preventDefault();
+      }
+      function end() {
+        if (y0 === null) return;
+        var v = dy / Math.max(Date.now() - t0, 1);
+        sheet.classList.remove('drag'); sheet.style.transform = '';
+        if (dy > 110 || (dy > 40 && v > 0.5)) { if (sheet.classList.contains('full') && dy < 260) sheet.classList.remove('full'); else close(); }
+        else if (dy < -40 && mode === 'head') sheet.classList.add('full');
+        y0 = null; dy = 0;
+      }
+      sh.addEventListener('touchstart', function (e) { start(e, 'head'); }, { passive: true });
+      sh.addEventListener('touchmove', move, { passive: false });
+      sh.addEventListener('touchend', end);
+      sh.addEventListener('touchcancel', function () { sheet.classList.remove('drag'); sheet.style.transform = ''; y0 = null; });
+      box.addEventListener('touchstart', function (e) { if (!sh.contains(e.target)) start(e, 'body'); }, { passive: true });
+      box.addEventListener('touchmove', function (e) { if (mode === 'body') move(e); }, { passive: false });
+      box.addEventListener('touchend', function () { if (mode === 'body') end(); });
+      box.addEventListener('touchcancel', function () { sheet.classList.remove('drag'); sheet.style.transform = ''; y0 = null; });
+      // swipe up from the bottom edge of the screen closes it (3-button phones)
+      function edge(e) {
+        if (!sheet.querySelector('.settings')) { document.removeEventListener('touchstart', edge, true); document.removeEventListener('touchend', edgeEnd, true); return; }
+        var t = e.touches[0]; ey = (t.clientY > window.innerHeight - 28) ? t.clientY : null;
+      }
+      var ey = null;
+      function edgeEnd(e) { if (ey !== null && ey - e.changedTouches[0].clientY > 80) close(); ey = null; }
+      function edgeCancel() { ey = null; }
+      if (window.__ybEdge) { document.removeEventListener('touchstart', window.__ybEdge[0], true); document.removeEventListener('touchend', window.__ybEdge[1], true); document.removeEventListener('touchcancel', window.__ybEdge[2], true); }
+      window.__ybEdge = [edge, edgeEnd, edgeCancel];
+      document.addEventListener('touchcancel', edgeCancel, true);
+      document.addEventListener('touchstart', edge, true);
+      document.addEventListener('touchend', edgeEnd, true);
     })();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
     document.getElementById('movetoggle').addEventListener('click', function () {
