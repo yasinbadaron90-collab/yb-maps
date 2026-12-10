@@ -349,3 +349,74 @@ html, body {
 .going-card .place-pic { max-height: 30vh; }
 .going-card small { color: #64748b; font-size: 10px; }
 .pic-credit { font-size: 10px; color: #64748b; text-align: right; padding: 2px 8px; }
+
+/* ===== v79: Google-Maps look (light panels, blue Go, green turn banner, white trip sheet at the bottom) =====
+   Overrides the dark styles above on purpose; delete this block to get the old dark look back. */
+html, body { background: #e8eaed; }
+.bar { background: #fff; border-radius: 24px; padding: 10px; box-shadow: 0 2px 10px rgba(60, 64, 67, 0.35); }
+.bar input { background: #f1f3f4; color: #202124; border-radius: 22px; height: 44px; padding: 0 16px; }
+.bar input::placeholder { color: #5f6368; }
+.bar button { background: #1a73e8; border-radius: 22px; }
+.bar .icon-btn { background: #f1f3f4; color: #202124; border-radius: 50%; width: 44px; height: 44px; }
+.bar .btn2 { background: #e8eaed; color: #202124; }
+.pin.from { background: #1a73e8; border-color: #fff; box-shadow: 0 0 0 1px #1a73e8; }
+.pin.to { background: #ea4335; border-color: #fff; box-shadow: 0 0 0 1px #ea4335; }
+.results div.res, .results div.msg { color: #202124; border-top: 1px solid #e8eaed; }
+.results div.res:active { background: #f1f3f4; }
+.res-name b { color: #202124; }
+.res-name small, .results .msg { color: #5f6368; }
+.res-dist { color: #1a73e8; }
+.chips { border-top: 1px solid #e8eaed; }
+.bar .chip { background: #f1f3f4; color: #202124; border-radius: 18px; }
+.bar .saved-del { color: #5f6368; }
+.settings, .namer { color: #202124; border-top: 1px solid #e8eaed; }
+.settings p { color: #5f6368; }
+.settings textarea { background: #f1f3f4; color: #202124; }
+.place-pic { background: #f1f3f4; }
+.going-card { background: #fff; box-shadow: 0 2px 10px rgba(60, 64, 67, 0.35); }
+.going-card b { color: #202124; }
+.going-btns button { background: #1a73e8; }
+.going-btns .wrong-place { background: #e8eaed; color: #202124; }
+.undo { background: #fff; color: #202124; box-shadow: 0 2px 10px rgba(60, 64, 67, 0.35); }
+.undo button { background: #1a73e8; }
+.status { background: rgba(32, 33, 36, 0.88); }
+.speed, .traffic-btn { background: #fff; border: 1px solid #dadce0; color: #202124; box-shadow: 0 1px 6px rgba(60, 64, 67, 0.4); }
+.speed-val { color: #202124; }
+.speed-unit { color: #5f6368; }
+.traffic-btn.on { border-color: #188038; box-shadow: 0 0 0 2px #188038, 0 1px 6px rgba(60, 64, 67, 0.4); }
+.nav { background: #0b8043; border-radius: 16px; padding: 10px 14px; box-shadow: 0 2px 10px rgba(60, 64, 67, 0.45); }
+.nav-icon { font-size: 40px; width: 46px; }
+.nav-dist { font-size: 28px; }
+.nav-text { font-size: 16px; }
+.nav-then { display: none; }
+#bar.driving > .nav-then:not(.hidden) { display: block; align-self: flex-start; margin: -6px 0 0 14px; padding: 8px 14px 4px; background: #086037; color: #fff; font-size: 15px; font-weight: 700; border-radius: 0 0 14px 14px; pointer-events: auto; }
+.bar .trip button { background: #f1f3f4; color: #202124; border-radius: 50%; width: 44px; height: 44px; }
+.trip-btns { gap: 4px; }
+.trip { color: #202124; }
+#trip-eta { color: #188038; }
+#trip-rest { color: #5f6368; }
+#trip-late { color: #b06000; }
+#bar.driving > .trip { background: #fff; box-shadow: 0 -2px 10px rgba(60, 64, 67, 0.3); }
+
+/* driving, phone upright: green banner on top, white sheet along the bottom edge (sideways keeps its own layout above) */
+@media not all and (orientation: landscape) and (max-height: 560px) {
+  #bar.driving {
+    top: calc(env(safe-area-inset-top, 0px) + 8px); bottom: 0; left: 0; right: 0;
+    padding: 0 8px; background: none; box-shadow: none;
+    display: flex; flex-direction: column; pointer-events: none;
+  }
+  #bar.driving > .nav { margin-top: 0; pointer-events: auto; }
+  #bar.driving > .trip {
+    margin: auto -8px 0; padding: 10px 14px calc(env(safe-area-inset-bottom, 0px) + 10px);
+    border-radius: 22px 22px 0 0; pointer-events: auto;
+  }
+  #bar.driving ~ .card { bottom: calc(env(safe-area-inset-bottom, 0px) + 100px); }
+  #bar.driving ~ .traffic-btn { bottom: calc(env(safe-area-inset-bottom, 0px) + 220px); }
+  #bar.driving ~ .recenter-btn { bottom: calc(env(safe-area-inset-bottom, 0px) + 280px); }
+  #bar.driving ~ .compass-btn { bottom: calc(env(safe-area-inset-bottom, 0px) + 340px); }
+  #bar.driving ~ .status { bottom: calc(env(safe-area-inset-bottom, 0px) + 100px); }
+  #bar.driving ~ .attrib { bottom: calc(env(safe-area-inset-bottom, 0px) + 84px); }
+  body:has(#bar.driving) .leaflet-bottom { bottom: calc(env(safe-area-inset-bottom, 0px) + 84px); }
+}
+
+@media (max-width: 380px) { .bar .trip button { width: 42px; height: 42px; } }   /* v79: keeps the v78 narrow-phone size after the block above */
