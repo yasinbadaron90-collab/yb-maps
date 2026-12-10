@@ -514,3 +514,7 @@ html, body {
 .speed-val { color: #202124; }
 .speed-unit { color: #5f6368; }
 @media (orientation: portrait) { #bar.driving ~ .card { bottom: calc(env(safe-area-inset-bottom, 0px) + 100px); } }
+/* v22b: the update card stacks (message, then a full-width button) so a long version name no longer squeezes the text or cuts the button off */
+.settings .otacard .otarow { flex-wrap: wrap; }
+.settings .otacard .otasub, .settings .otacard p.otasub { flex: 1 1 100%; overflow-wrap: anywhere; }
+.settings .otacard .otabtn { flex: 1 1 100%; height: auto; min-height: 44px; padding: 8px 18px; white-space: normal; overflow-wrap: anywhere; }
