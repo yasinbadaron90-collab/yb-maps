@@ -8,18 +8,16 @@
   // usages" (HTTP 403 in a check on 8 Dec, the 53-byte answer in the log) every time, so it is dropped. overpass-api.de
   // failed every time (502 or 15 s time-out). kumi.systems is back as a second try: on 8 Dec it answered a tiny query but
   // a real one gave an error page (its database missing), so it may recover; a failing server costs one fast request.
+  // v79: drivelogs 21-23 (10 Dec, on the phone): maps.mail.ru (SSL error), overpass.osm.jp (host not found) and
+  // overpass.openstreetmap.ru (connect error after 12 s) failed 100% of the time and are dropped. overpass.kumi.systems
+  // and overpass.private.coffee gave an error page in the work-sandbox check (database missing) so kumi stays last.
+  // The two mirrors of overpass-api.de are new and NOT yet proven from a phone: read the next drive log. Two servers are
+  // now asked at the same moment (see overpass()) so one dead server no longer costs the wait.
   var OVERPASS_URLS = [
     'https://overpass-api.de/api/interpreter',
-    // v77: checked 10 Dec from the work sandbox with a real query: maps.mail.ru answered real JSON (CORS open); kumi.systems and
-    // overpass.private.coffee both gave the same "osm3s_osm_base: No such file" error page (same broken backend). So mail.ru goes second.
-    'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter',
-    // v77 (drivelog_19, 9 Dec): overpass-api.de gave 502 or a 15 s time-out all day; kumi.systems answered HTTP 200 with
-    // an error page ("open64 ... osm3s_osm_base: No such file", its database is missing). Two more public servers are
-    // tried last. NOT checked from a phone: they could not be reached from the work sandbox either, so they may be dead
-    // too (a dead one costs one failed request, never a wait: the first good answer wins).
-    'https://overpass.osm.jp/api/interpreter',
-    'https://overpass.openstreetmap.ru/api/interpreter'
+    'https://z.overpass-api.de/api/interpreter',
+    'https://lz4.overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter'
   ];
   var LIMIT_REFETCH_M = 150;     // re-fetch the road list after moving this far from where it was fetched
   var LIMIT_MIN_INTERVAL_MS = 3000;
@@ -290,7 +288,7 @@
     }).then(function (d) { done(); return d; }, function (e) { done(); throw e; });
   }
 
-  // Ask the OSM data servers one after another, 2.5 s apart; the first good answer wins and the others are stopped.
+  // Ask the OSM data servers: two at once, then one more every 1.5 s; the first good answer wins and the others are stopped.
   // A server that fails is asked last for a while (1 min after a slow answer, 5 min after an error, 30 min after an error web page), never dropped,
   // so a recovered one is found again. An answer whose "remark" reports an error (Overpass ran out of time or memory)
   // counts as a failure, not as "no roads here".
@@ -343,9 +341,9 @@
           }
           else { clearTimeout(timer); launch(); }
         });
-        if (n < order.length) { clearTimeout(timer); timer = setTimeout(launch, 2500); }
+        if (n < order.length) { clearTimeout(timer); timer = setTimeout(launch, 1500); }
       }
-      launch();
+      launch(); launch();   // v79: two servers at once
     });
   }
 
@@ -1559,7 +1557,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v21zzzzzzzz', YB_WEB_SEQ = 33;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v21zzzzzzzzz', YB_WEB_SEQ = 34;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1630,7 +1628,7 @@
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
-      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 78' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
+      '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 79' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
