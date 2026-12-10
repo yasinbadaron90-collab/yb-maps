@@ -1,5 +1,6 @@
 (function () {
   'use strict';
+  var YB_ICO_VOLON = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M15.5 9a4 4 0 010 6M18 6.5a8 8 0 010 11"/></svg>', YB_ICO_VOLOFF = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>';   // v23: drawn icons, not emoji
 
   var DEFAULT_CENTER = [-33.9249, 18.4241]; // Cape Town
   // v68: drivelog_14 (6 Dec): overpass.openstreetmap.fr answered 41 of 56; overpass-api.de gave 502 or timed out every time;
@@ -1557,7 +1558,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v79a', YB_WEB_SEQ = 36;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v79b', YB_WEB_SEQ = 37;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -2176,7 +2177,7 @@
   var MUTE_KEY = 'yb-maps-muted';
   var muted = false;
   try { muted = localStorage.getItem(MUTE_KEY) === '1'; } catch (e) {}
-  muteEl.textContent = muted ? '🔇' : '🔊';
+  muteEl.innerHTML = muted ? YB_ICO_VOLOFF : YB_ICO_VOLON;
   var steps = null;     // [{type, modifier, name, lat, lon}] ; steps[0] = depart
   var stepIdx = 1;
   var said = {};        // which announcements were already spoken for stepIdx
@@ -2292,7 +2293,7 @@
   }
   muteEl.addEventListener('click', function () {
     muted = !muted;
-    muteEl.textContent = muted ? '🔇' : '🔊';
+    muteEl.innerHTML = muted ? YB_ICO_VOLOFF : YB_ICO_VOLON;
     try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch (e) {}
     if (muted) { sayAgain(); hush(); }
     else { unlockSpeech(); speak('Voice on'); }

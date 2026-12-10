@@ -518,3 +518,36 @@ html, body {
 .settings .otacard .otarow { flex-wrap: wrap; }
 .settings .otacard .otasub, .settings .otacard p.otasub { flex: 1 1 100%; overflow-wrap: anywhere; }
 .settings .otacard .otabtn { flex: 1 1 100%; height: auto; min-height: 44px; padding: 8px 18px; white-space: normal; overflow-wrap: anywhere; }
+
+/* ===== v23 (Android): drawn icons, smooth motion, finer type ===== */
+.ic { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; display: block; margin: auto; pointer-events: none; }
+.bar .icon-btn, .bar .trip button, .traffic-btn { display: flex; align-items: center; justify-content: center; color: #3c4043; }
+.traffic-btn.on { color: #188038; }
+.bar button, .traffic-btn, #yb-fab, .yb-mi > button { transition: transform .12s ease-out, background-color .15s ease-out, box-shadow .2s ease-out; }
+.bar button:active, .traffic-btn:active, #yb-fab:active, .yb-mi > button:active { transform: scale(.94); }
+.attrib, .leaflet-control-attribution { font-size: 10px; }
+.attrib a, .leaflet-control-attribution a { color: #5f6368 !important; text-decoration: none !important; }
+
+/* menu: grows out of its button and fades, instead of popping in */
+#yb-menu { transform-origin: 100% 100%; transition: opacity .18s ease-out, transform .22s cubic-bezier(.2, .8, .2, 1), visibility 0s linear 0s; }
+#yb-menu.hidden { display: block !important; opacity: 0; transform: scale(.9) translateY(8px); visibility: hidden; pointer-events: none; transition: opacity .14s ease-in, transform .16s ease-in, visibility 0s linear .16s; }
+.yb-mi { transition: background-color .15s; }
+.yb-mi:active { background: #f1f3f4; }
+
+/* panels slide in when they appear */
+@keyframes ybDrop { from { opacity: 0; transform: translateY(-14px); } to { opacity: 1; transform: none; } }
+@keyframes ybRise { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: none; } }
+@keyframes ybFade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.results .settings, .results .namer { animation: ybFade .22s cubic-bezier(.2, .8, .2, 1) both; }
+@media (orientation: portrait) {
+  #bar.driving > .nav { animation: ybDrop .3s cubic-bezier(.2, .8, .2, 1) both; padding: 10px 16px; }
+  #bar.driving > .nav-then:not(.hidden) { animation: ybFade .25s .05s cubic-bezier(.2, .8, .2, 1) both; }
+  #bar.driving > .trip { animation: ybRise .32s cubic-bezier(.2, .8, .2, 1) both; }
+  #bar.driving .nav-dist { font-size: 34px; }
+  #bar.driving .nav-icon { font-size: 40px; width: 44px; }
+  #bar.driving .nav-text { font-size: 18px; }
+  #bar.driving > .trip button .ic { width: 22px; height: 22px; }
+  #bar.driving #trip-eta { font-size: 26px; letter-spacing: -.3px; }
+  #bar.driving #trip-rest { font-size: 15px; font-weight: 500; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
