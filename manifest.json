@@ -1,6 +1,6 @@
 {
-  "ver": "v79h",
-  "seq": 43,
+  "ver": "v79i",
+  "seq": 44,
   "minBinary": 28,
   "files": {
     "index.html": {
@@ -8,12 +8,12 @@
       "size": 5261
     },
     "app.js": {
-      "sha": "78dfc606a962b1279177ed980ff3f887a7e1bb7e8a680210a5e4ae0bef09af4d",
-      "size": 211805
+      "sha": "c703feab392f5f9df85595192fd9a3ce37b3da63cf08fe948f378da4a5cb07c7",
+      "size": 212931
     },
     "style.css": {
-      "sha": "02d8c8d00a143287ddd28a46b2d88020648e32646c6e08497423f885b52b60b3",
-      "size": 37224
+      "sha": "5d903221bbaca3cc02f3d462d4f251013a345a18d67ffe943fbd88c899df2324",
+      "size": 37471
     },
     "native-bridge.js": {
       "sha": "c4a4f46f308a346cd97f493ad0cf47b03c94df5e4f3e4d2717055d17f66c4138",

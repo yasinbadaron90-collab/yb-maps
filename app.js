@@ -1583,7 +1583,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v79h', YB_WEB_SEQ = 43;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v79i', YB_WEB_SEQ = 44;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -3762,6 +3762,7 @@
       setHeading(heading);
       map.setView(rl, 17, { animate: false });
     } else {
+      if (marker._icon) marker._icon.style.transitionDuration = '0s';
       marker.setLatLng(rl);
       if (Date.now() > pauseFollowUntil) map.setView(rl, map.getZoom(), { animate: true });   // never overrides a pan, zoom or route overview
     }
@@ -3770,6 +3771,7 @@
     setStatus('Weak GPS, approximate position');
   }
 
+  var lastMoveT = 0, lastMoveLL = null;
   function onPosition(pos) {
     if (pos.rough) { roughPosition(pos); return; }
     var c = pos.coords;
@@ -3790,10 +3792,18 @@
     }
     if (moving || !prevPos) prevPos = latlng;
 
+    // v79i: glide, never jump. The arrow and the map both travel to the new fix in a straight line over the time since the
+    // last fix, so the arrow stays put on screen and the road scrolls smoothly (before: the arrow jumped at once and the
+    // map eased after it, which looked like a bounce with the route line lagging behind the arrow). A gap over 2.5 s or a
+    // jump over 150 m (screen was off, GPS came back) snaps instead.
+    var nowT = Date.now(), gapMs = nowT - lastMoveT, glideS = 0;
+    if (marker && lastMoveLL && gapMs < 2500 && distM(lastMoveLL.lat, lastMoveLL.lng, latlng.lat, latlng.lng) < 150) glideS = Math.min(1.5, Math.max(0.4, gapMs / 1000));
+    lastMoveT = nowT; lastMoveLL = latlng;
     if (!marker) {
       marker = L.marker(latlng, { icon: arrowIcon, keyboard: false, interactive: false, zIndexOffset: 1000 }).addTo(map);
       setHeading(heading);
     } else {
+      if (marker._icon) marker._icon.style.transitionDuration = glideS + 's';
       marker.setLatLng(latlng);
     }
 
@@ -3803,7 +3813,8 @@
     if (firstFix || Date.now() > pauseFollowUntil) {
       var z = (firstFix || resetZoom) ? (routePts ? 16 : 17) : map.getZoom();
       resetZoom = false;
-      map.setView(latlng, z, { animate: !firstFix });
+      if (glideS > 0 && z === map.getZoom() && map.latLngToContainerPoint(latlng).distanceTo(map.getSize().divideBy(2)) < 200) map.panTo(latlng, { animate: true, duration: glideS, easeLinearity: 1, noMoveStart: true });
+      else map.setView(latlng, z, { animate: false });
     }
     recenterBtn.classList.toggle('hidden', !firstFix && Date.now() > pauseFollowUntil);
     firstFix = false;

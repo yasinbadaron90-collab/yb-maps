@@ -207,7 +207,8 @@ html, body {
 .limit-sign.unknown span { color: #64748b; }
 
 /* Arrow marker */
-.arrow-icon { background: none; border: none; }
+.arrow-icon { background: none; border: none; transition-property: transform; transition-timing-function: linear; transition-duration: 0s; }   /* v79i: duration is set per fix from JS (the arrow glides to each new fix) */
+.leaflet-zoom-anim .arrow-icon { transition-duration: .25s !important; }
 .arrow-icon svg {
   width: 44px;
   height: 44px;
