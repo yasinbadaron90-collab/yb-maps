@@ -1597,7 +1597,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v79j', YB_WEB_SEQ = 45;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v79k', YB_WEB_SEQ = 46;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1663,6 +1663,7 @@
       '<div id="movepanel" class="hidden">' +
         '<p>In the old app tap Copy settings. In the new app paste into the box and tap Import. Your keys, saved places and speed-limit fixes come across. It contains your keys: paste it only into the new app.</p>' +
         '<div class="srow"><button id="movecopy" type="button">Copy settings</button></div>' +
+        '<div class="srow"><button id="moveplaces" type="button">Copy saved places only (no keys)</button></div>' +
         '<textarea id="movebox" rows="3" placeholder="Paste settings here" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>' +
         '<div class="srow"><button id="moveimport" type="button">Import</button></div>' +
         '<p id="movemsg" class="state" style="margin-top:8px;font-size:13px"></p>' +
@@ -1737,6 +1738,16 @@
         try { ok = document.execCommand('copy'); } catch (e) {}
         if (ok) moveMsg('Copied. Open the new app and paste it there.'); else shown();
       }
+    });
+    document.getElementById('moveplaces').addEventListener('click', function () {   // v79k: names and coordinates only, never a key
+      var box = document.getElementById('movebox');
+      var good = getPlaces().filter(function (p) { return p && p.name != null; });
+      var text = JSON.stringify({ ybplaces: 1, places: good.map(function (p) { return { name: String(p.name), lat: p.lat, lon: p.lon }; }) });
+      box.value = text;
+      var shown = function () { box.focus(); box.select(); moveMsg('Press and hold the box, then Copy.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { moveMsg('Copied ' + good.length + ' places.'); }, shown);
+      } else shown();
     });
     var moveSure = false;
     document.getElementById('movebox').addEventListener('input', function () { moveSure = false; });
