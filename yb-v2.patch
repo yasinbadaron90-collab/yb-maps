@@ -1,0 +1,392 @@
+diff --git a/android/app/build.gradle b/android/app/build.gradle
+index 577a845..8c8316c 100644
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -283,6 +283,7 @@ def allowedPermissions = [
+     "name='android.permission.ACCESS_COARSE_LOCATION'",
+     "name='android.permission.ACCESS_FINE_LOCATION'",
+     "name='android.permission.ACCESS_LOCATION_EXTRA_COMMANDS'",
++    "name='android.permission.REQUEST_INSTALL_PACKAGES'",   // YB: self-updater
+     // network
+     "name='android.permission.INTERNET'",
+     "name='android.permission.ACCESS_NETWORK_STATE'",
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index d12fab4..4f31d51 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -27,6 +27,7 @@
+   <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+   <uses-permission android:name="android.permission.ACCESS_LOCATION_EXTRA_COMMANDS" />
+   <uses-permission android:name="android.permission.INTERNET"/>
++  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+   <!--
+     https://developer.android.com/reference/androidx/core/app/JobIntentService:
+diff --git a/android/app/src/main/java/app/organicmaps/YbUpdater.java b/android/app/src/main/java/app/organicmaps/YbUpdater.java
+new file mode 100644
+index 0000000..180b97c
+--- /dev/null
++++ b/android/app/src/main/java/app/organicmaps/YbUpdater.java
+@@ -0,0 +1,199 @@
++package app.organicmaps;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.Intent;
++import android.net.Uri;
++import android.os.Build;
++import android.provider.Settings;
++import android.widget.Toast;
++import androidx.core.content.FileProvider;
++import com.google.android.material.dialog.MaterialAlertDialogBuilder;
++import java.io.ByteArrayOutputStream;
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.InputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.security.MessageDigest;
++import java.util.concurrent.atomic.AtomicBoolean;
++import org.json.JSONObject;
++
++/**
++ * YB Maps V2 self-updater. Reads version.json from the v2-apk branch on GitHub, and if the code there is newer than the
++ * installed versionCode, downloads the APK, checks its sha256 (corruption only: the real protection is that Android
++ * only installs an update signed with the same key) and hands it to the Android installer, where the user confirms.
++ */
++public final class YbUpdater
++{
++  private static final String BASE = "https://raw.githubusercontent.com/yasinbadaron90-collab/yb-maps/v2-apk/";
++  private static final AtomicBoolean BUSY = new AtomicBoolean(false);
++
++  private YbUpdater() {}
++
++  private static void toast(Context app, Activity a, String s)
++  {
++    a.runOnUiThread(() -> Toast.makeText(app, s, Toast.LENGTH_LONG).show());
++  }
++
++  private static boolean gone(Activity a)
++  {
++    return a.isFinishing() || a.isDestroyed();
++  }
++
++  private static String hex(byte[] b)
++  {
++    final StringBuilder sb = new StringBuilder();
++    for (byte x : b)
++      sb.append(String.format("%02x", x));
++    return sb.toString();
++  }
++
++  public static void checkAndInstall(Activity activity)
++  {
++    if (!BUSY.compareAndSet(false, true))
++    {
++      Toast.makeText(activity.getApplicationContext(), "Already working on it...", Toast.LENGTH_SHORT).show();
++      return;
++    }
++    final Context app = activity.getApplicationContext();
++    toast(app, activity, "Checking for update...");
++    new Thread(() -> {
++      HttpURLConnection c = null;
++      boolean handedOver = false;
++      try
++      {
++        c = (HttpURLConnection) new URL(BASE + "version.json?x=" + System.currentTimeMillis()).openConnection();
++        c.setConnectTimeout(10000);
++        c.setReadTimeout(15000);
++        c.setUseCaches(false);
++        if (c.getResponseCode() != 200)
++          throw new Exception("HTTP " + c.getResponseCode());
++        final ByteArrayOutputStream bo = new ByteArrayOutputStream();
++        try (InputStream in = c.getInputStream())
++        {
++          final byte[] buf = new byte[4096];
++          int n;
++          while ((n = in.read(buf)) > 0)
++            bo.write(buf, 0, n);
++        }
++        final JSONObject j = new JSONObject(bo.toString("UTF-8"));
++        final int code = j.getInt("code");
++        final String name = j.optString("name", String.valueOf(code));
++        final String sha = j.getString("sha256");
++        final long size = j.optLong("size", 0);
++        final String file = j.optString("file", "YB-Maps-V2.apk");
++        if (!file.matches("[A-Za-z0-9._-]+") || file.contains(".."))
++          throw new Exception("bad update file name");
++        if (code <= BuildConfig.VERSION_CODE)
++        {
++          toast(app, activity, "You have the latest version (" + BuildConfig.VERSION_CODE + ").");
++          return;
++        }
++        handedOver = true;
++        activity.runOnUiThread(() -> {
++          if (gone(activity))
++          {
++            BUSY.set(false);
++            return;
++          }
++          new MaterialAlertDialogBuilder(activity)
++              .setTitle("Update available")
++              .setMessage("New version " + name + " (" + (size / 1048576) + " MB). Download and install?")
++              .setPositiveButton("Update", (d, w) -> download(app, activity, file, sha))
++              .setNegativeButton("Later", (d, w) -> BUSY.set(false))
++              .setOnCancelListener(d -> BUSY.set(false))
++              .show();
++        });
++      }
++      catch (Exception e)
++      {
++        toast(app, activity, "Update check failed: " + e.getMessage());
++      }
++      finally
++      {
++        if (c != null)
++          c.disconnect();
++        if (!handedOver)
++          BUSY.set(false);
++      }
++    }).start();
++  }
++
++  private static void download(Context app, Activity activity, String file, String sha)
++  {
++    toast(app, activity, "Downloading update... keep the app open.");
++    new Thread(() -> {
++      HttpURLConnection c = null;
++      File part = null;
++      File out = null;
++      boolean ok = false;
++      try
++      {
++        final File dir = new File(app.getCacheDir(), "update");
++        dir.mkdirs();
++        out = new File(dir, "YB-Maps-V2.apk");
++        part = new File(dir, "YB-Maps-V2.apk.part");
++        out.delete();
++        c = (HttpURLConnection) new URL(BASE + file + "?x=" + System.currentTimeMillis()).openConnection();
++        c.setConnectTimeout(15000);
++        c.setReadTimeout(30000);
++        c.setUseCaches(false);
++        if (c.getResponseCode() != 200)
++          throw new Exception("HTTP " + c.getResponseCode());
++        final MessageDigest md = MessageDigest.getInstance("SHA-256");
++        try (InputStream in = c.getInputStream(); FileOutputStream fo = new FileOutputStream(part))
++        {
++          final byte[] buf = new byte[65536];
++          int n;
++          while ((n = in.read(buf)) > 0)
++          {
++            fo.write(buf, 0, n);
++            md.update(buf, 0, n);
++          }
++        }
++        if (!hex(md.digest()).equalsIgnoreCase(sha))
++          throw new Exception("file check failed, try again");
++        if (!part.renameTo(out))
++          throw new Exception("could not save the update");
++        ok = true;
++        final File apk = out;
++        activity.runOnUiThread(() -> {
++          BUSY.set(false);
++          if (!gone(activity))
++            install(app, activity, apk);
++        });
++      }
++      catch (Exception e)
++      {
++        toast(app, activity, "Download failed: " + e.getMessage());
++      }
++      finally
++      {
++        if (c != null)
++          c.disconnect();
++        if (!ok)
++        {
++          if (part != null)
++            part.delete();
++          BUSY.set(false);
++        }
++      }
++    }).start();
++  }
++
++  private static void install(Context app, Activity activity, File apk)
++  {
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.getPackageManager().canRequestPackageInstalls())
++    {
++      Toast.makeText(app, "Allow installs from this app, come back, then tap Update again.", Toast.LENGTH_LONG).show();
++      activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.getPackageName())));
++      return;
++    }
++    final Uri uri = FileProvider.getUriForFile(activity, BuildConfig.FILE_PROVIDER_AUTHORITY, apk);
++    final Intent i = new Intent(Intent.ACTION_VIEW);
++    i.setDataAndType(uri, "application/vnd.android.package-archive");
++    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
++    activity.startActivity(i);
++  }
++}
+diff --git a/android/app/src/main/java/app/organicmaps/help/HelpFragment.java b/android/app/src/main/java/app/organicmaps/help/HelpFragment.java
+index 371d82b..27ead2e 100644
+--- a/android/app/src/main/java/app/organicmaps/help/HelpFragment.java
++++ b/android/app/src/main/java/app/organicmaps/help/HelpFragment.java
+@@ -101,6 +101,21 @@ public class HelpFragment extends BaseMwmFragment implements View.OnClickListene
+     privacyPolicyView.setOnClickListener(
+         v -> Utils.openUrl(requireActivity(), getResources().getString(R.string.translated_om_site_url) + "privacy/"));
+ 
++    // YB: About keeps the version and "Report a bug" (drive logs). Everything else is hidden.
++    final int[] hide = {R.id.news, R.id.web, R.id.email, R.id.github, R.id.telegram, R.id.instagram, R.id.facebook,
++                        R.id.twitter, R.id.matrix, R.id.mastodon, R.id.openstreetmap, R.id.faq, R.id.support_us,
++                        R.id.donate, R.id.rate, R.id.copyright, R.id.osm_presentation, R.id.term_of_use_link,
++                        R.id.privacy_policy};
++    for (int id : hide)
++    {
++      final View h = root.findViewById(id);
++      if (h != null)
++        h.setVisibility(View.GONE);
++    }
++    final View rep = root.findViewById(R.id.report);
++    if (rep != null)
++      rep.setVisibility(View.VISIBLE);
++
+     shareLauncher = SharingUtils.RegisterLauncher(this);
+ 
+     ViewCompat.setOnApplyWindowInsetsListener(root, new ScrollableContentInsetsListener(root));
+diff --git a/android/app/src/main/java/app/organicmaps/settings/SettingsPrefsFragment.java b/android/app/src/main/java/app/organicmaps/settings/SettingsPrefsFragment.java
+index 0af6160..23da17c 100644
+--- a/android/app/src/main/java/app/organicmaps/settings/SettingsPrefsFragment.java
++++ b/android/app/src/main/java/app/organicmaps/settings/SettingsPrefsFragment.java
+@@ -75,6 +75,33 @@ public class SettingsPrefsFragment extends BaseXmlSettingsFragment implements La
+     initScreenSleepEnabledPrefsCallbacks();
+     initShowOnLockScreenPrefsCallbacks();
+     initNightNavigationPrefsCallbacks();
++    hideUnusedPrefs();
++    final Preference upd = findPreference("yb_update");
++    if (upd != null)
++    {
++      upd.setSummary("Installed: " + app.organicmaps.BuildConfig.VERSION_NAME + " (" + app.organicmaps.BuildConfig.VERSION_CODE + "). Tap to check for a new version");
++      upd.setOnPreferenceClickListener(pr -> {
++        app.organicmaps.YbUpdater.checkAndInstall(requireActivity());
++        return true;
++      });
++    }
++  }
++
++  // YB: keep Settings to what is used. The preferences stay in the screen (their init code still runs), they are only hidden.
++  private void hideUnusedPrefs()
++  {
++    final int[] keys = {R.string.pref_osm_profile, R.string.pref_show_zoom_buttons, R.string.pref_3d_buildings,
++                        R.string.pref_autodownload, R.string.pref_show_downloaded_regions, R.string.pref_large_fonts_size,
++                        R.string.pref_transliteration, R.string.pref_emulate_bad_external_storage, R.string.pref_use_mobile_data,
++                        R.string.pref_power_management, R.string.pref_bookmarks_text_placement, R.string.pref_show_on_lock_screen,
++                        R.string.pref_map_locale, R.string.pref_bg_tiles_screen, R.string.pref_play_services,
++                        R.string.pref_search_history, R.string.pref_bookmarks_backup, R.string.pref_privacy};
++    for (int k : keys)
++    {
++      final Preference pr = findPreference(getString(k));
++      if (pr != null)
++        pr.setVisible(false);
++    }
+   }
+ 
+   private void updateVoiceInstructionsPrefsSummary()
+diff --git a/android/app/src/main/res/xml/prefs_main.xml b/android/app/src/main/res/xml/prefs_main.xml
+index 2bcca66..602d67b 100644
+--- a/android/app/src/main/res/xml/prefs_main.xml
++++ b/android/app/src/main/res/xml/prefs_main.xml
+@@ -4,6 +4,14 @@
+   xmlns:app="http://schemas.android.com/apk/res-auto"
+   xmlns:tools="http://schemas.android.com/tools">
+ 
++  <Preference
++    android:key="yb_update"
++    android:title="Update YB Maps"
++    android:summary="Tap to check for a new version"
++    android:persistent="false"
++    app:singleLineTitle="false"
++    android:order="0" />
++
+   <Preference
+     android:key="@string/pref_osm_profile"
+     android:title="@string/profile"
+diff --git a/android/build.gradle b/android/build.gradle
+index 21d8c73..452f0c3 100644
+--- a/android/build.gradle
++++ b/android/build.gradle
+@@ -35,7 +35,7 @@ def getVersion() {
+ 
+ rootProject.ext {
+     def ver = getVersion()
+-    versionCode = ver.V1
++    versionCode = project.hasProperty('ybCode') ? Integer.parseInt(project.property('ybCode')) : ver.V1
+     versionName = ver.V2
+     appId = 'app.organicmaps'
+     CI = System.getenv("CI") != null
+diff --git a/android/libs/branding/src/debug/res/values/donottranslate.xml b/android/libs/branding/src/debug/res/values/donottranslate.xml
+index f2e3411..47f34d3 100644
+--- a/android/libs/branding/src/debug/res/values/donottranslate.xml
++++ b/android/libs/branding/src/debug/res/values/donottranslate.xml
+@@ -1,4 +1,4 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-  <string name="app_name" translatable="false">Debug Organic Maps</string>
++  <string name="app_name" translatable="false">YB Maps V2</string>
+ </resources>
+diff --git a/android/libs/branding/src/main/res/values/donottranslate.xml b/android/libs/branding/src/main/res/values/donottranslate.xml
+index 498e084..47f34d3 100644
+--- a/android/libs/branding/src/main/res/values/donottranslate.xml
++++ b/android/libs/branding/src/main/res/values/donottranslate.xml
+@@ -1,4 +1,4 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-  <string name="app_name" translatable="false">Organic Maps</string>
++  <string name="app_name" translatable="false">YB Maps V2</string>
+ </resources>
+diff --git a/android/libs/routing/src/main/java/app/organicmaps/routing/NavigationService.java b/android/libs/routing/src/main/java/app/organicmaps/routing/NavigationService.java
+index dbf7203..0340ed0 100644
+--- a/android/libs/routing/src/main/java/app/organicmaps/routing/NavigationService.java
++++ b/android/libs/routing/src/main/java/app/organicmaps/routing/NavigationService.java
+@@ -314,7 +314,11 @@ public class NavigationService extends Service implements LocationListener
+     // Voice the turn notification first.
+     final String[] turnNotifications = Framework.nativeGenerateNotifications(Config.TTS.getAnnounceStreets());
+     if (turnNotifications != null)
++    {
++      // YB drive log: what was spoken, and when.
++      Logger.i(TAG, "YB SAY " + String.join(" | ", turnNotifications));
+       TtsPlayer.INSTANCE.playTurnNotifications(turnNotifications);
++    }
+ 
+     // TODO: consider to create callback mechanism to transfer 'ROUTE_IS_FINISHED' event from
+     // the core to the platform code (https://github.com/organicmaps/organicmaps/issues/3589),
+@@ -335,6 +339,12 @@ public class NavigationService extends Service implements LocationListener
+       return;
+     }
+ 
++    // YB drive log: one line per fix. Speed km/h, accuracy m, distance to the next turn, direction, street.
++    Logger.i(TAG, "YB FIX " + String.format(java.util.Locale.US, "%.0fkmh acc=%.0fm", location.getSpeed() * 3.6f, location.getAccuracy())
++                      + " toTurn=" + routingInfo.distToTurn.toString(this) + " dir=" + routingInfo.carDirection
++                      + " exit=" + routingInfo.exitNum + " on=" + routingInfo.currentStreet + " next=" + routingInfo.nextStreet
++                      + " toEnd=" + routingInfo.distToTarget.toString(this) + " limit=" + routingInfo.speedLimitMps);
++
+     WearBridge.publishDetails(new WearNavigationDetails(toWearDistance(routingInfo.distToTurn), routingInfo.nextStreet,
+                                                         toWearDistance(routingInfo.distToTarget),
+                                                         routingInfo.totalTimeInSeconds));
+diff --git a/android/sdk/src/main/java/app/organicmaps/sdk/util/log/LogsManager.java b/android/sdk/src/main/java/app/organicmaps/sdk/util/log/LogsManager.java
+index d4cb2e2..e970ccd 100644
+--- a/android/sdk/src/main/java/app/organicmaps/sdk/util/log/LogsManager.java
++++ b/android/sdk/src/main/java/app/organicmaps/sdk/util/log/LogsManager.java
+@@ -70,7 +70,12 @@ public final class LogsManager
+     mApplicationContext = context.getApplicationContext();
+     mPrefs = prefs;
+ 
+-    mIsFileLoggingEnabled = mPrefs.getBoolean(mApplicationContext.getString(R.string.pref_enable_logging), false);
++    mIsFileLoggingEnabled = mPrefs.getBoolean(mApplicationContext.getString(R.string.pref_enable_logging), true);   // YB: on by default
++    if (!mIsFileLoggingEnabled && !mPrefs.getBoolean("yb_log_forced", false))   // YB: once, switch it on for existing installs
++    {
++      mIsFileLoggingEnabled = true;
++      mPrefs.edit().putBoolean("yb_log_forced", true).putBoolean(mApplicationContext.getString(R.string.pref_enable_logging), true).apply();
++    }
+     Log.i(TAG, "isFileLoggingEnabled preference: " + mIsFileLoggingEnabled);
+     mIsFileLoggingEnabled = mIsFileLoggingEnabled && ensureLogsFolder() != null;
+ 

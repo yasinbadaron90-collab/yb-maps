@@ -1,0 +1,1 @@
+Patch on top of organicmaps/organicmaps commit 84b409eb9d172d31e9d02010703b5f2b9223a41c. Apply with git apply. Build: ./gradlew assembleWebDebug -Pandroid.injected.build.abi=arm64-v8a -Pandroid.injected.testOnly=false -PybCode=<N>, then repack.sh (strip, align, sign with the OM debug keystore). Publish: version.json + APK on branch v2-apk.
