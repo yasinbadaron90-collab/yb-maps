@@ -1572,7 +1572,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v79e', YB_WEB_SEQ = 40;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v79f', YB_WEB_SEQ = 41;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -2135,6 +2135,43 @@
       resultsEl.innerHTML = '';
       if (routePts && toPt) go();   // redo the route without it
     });
+    // v80: drag a stop by its number badge to reorder; the route is redone on drop.
+    // Move/up/cancel are listened for on window (moving the row in the DOM drops pointer capture on the badge).
+    (function () {
+      var drag = false, moved = false, pid = null;
+      s.num.style.touchAction = 'none'; s.num.style.cursor = 'grab';
+      function onMove(e) {
+        if (!drag || e.pointerId !== pid) return;
+        var i = stops.indexOf(s), j = i;
+        for (var k = 0; k < stops.length; k++) {
+          var r = stops[k].row.getBoundingClientRect();
+          if (e.clientY >= r.top && e.clientY <= r.bottom) { j = k; break; }
+        }
+        if (j !== i) {
+          stops.splice(i, 1); stops.splice(j, 0, s);
+          var ref = stops[j + 1] ? stops[j + 1].row : null;
+          stopsEl.insertBefore(row, ref);
+          moved = true; renumberStops();
+        }
+      }
+      function end(e) {
+        if (!drag || (e && e.pointerId !== pid)) return;
+        drag = false;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', end);
+        window.removeEventListener('pointercancel', end);
+        row.classList.remove('stop-drag');
+        if (moved) { drawStopMarkers(); resultsEl.innerHTML = ''; if (routePts && toPt) go(); }
+      }
+      s.num.addEventListener('pointerdown', function (e) {
+        if (drag) return;
+        drag = true; moved = false; pid = e.pointerId;
+        row.classList.add('stop-drag'); e.preventDefault();
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', end);
+        window.addEventListener('pointercancel', end);
+      });
+    })();
     s.input.focus();
   }
   document.getElementById('add-stop').addEventListener('click', addStop);
