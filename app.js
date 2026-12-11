@@ -1122,6 +1122,7 @@
   function setKey(v) { checkFails = 0; checkWaitUntil = 0; ttRefusedUntil = 0; try { if (v) localStorage.setItem(KEY_NAME, v); else { var old = localStorage.getItem(KEY_NAME); try { if (old) localStorage.setItem(KEY_NAME + '-bak', old); } catch (e2) {} localStorage.removeItem(KEY_NAME); } } catch (e) {} }   // v67: a removed key is kept as a backup so one tap brings it back
   function bakKey() { try { return localStorage.getItem(KEY_NAME + '-bak') || ''; } catch (e) { return ''; } }
 
+  var CAT_WORDS = /^(atm|cash ?machine|petrol( station)?|fuel|gas station|pharmacy|chemist|restaurant|coffee|cafe|supermarket|hospital|clinic|bank|mosque|parking|toilets?|hotel|takeaway|car wash|bakery|butcher|liquor( store)?|police( station)?|post office)s?$/i;
   function tomtom(text, onPick, key, idx) {
     var alive = newSearch();
     function call(withRadius) {
@@ -1138,8 +1139,19 @@
     var osmList = nominatim(text, !!biasLL())
       .then(function (l) { return l.length || !biasLL() ? l : nominatim(text, false); })
       .catch(function () { return []; });
+    // v79j: "atm", "petrol", "pharmacy"...: ask TomTom's category search too (what is open around me, nearest first, like Google Maps);
+    // the plain text search only finds places with that word in the name (banks 4 km away instead of the petrol station ATM 260 m away)
+    var isCat = CAT_WORDS.test(text.trim()) && !!biasLL() && !!curFix();   // needs a fresh fix: nearest-first needs real distances
+    var catList = !isCat ? Promise.resolve([]) : fetchJson('https://api.tomtom.com/search/2/categorySearch/' + encodeURIComponent(text.trim()) +
+        '.json?key=' + encodeURIComponent(key) + '&limit=20&language=en-GB&lat=' + biasLL().lat + '&lon=' + biasLL().lng + '&radius=15000', 8000)
+      .then(function (d) { return d.results || []; }).catch(function () { return []; });
     call(true)
       .then(function (list) { return list.length || !biasLL() ? list : call(false); })
+      .then(function (list) { return catList.then(function (c) {
+        var have = {}; list.forEach(function (r) { have[r.id] = 1; });
+        c.forEach(function (r) { if (!have[r.id]) list.push(r); });
+        return list;
+      }); })
       .then(function (list) { return osmList.then(function (o) { return { tt: list, osm: o }; }); })
       .then(function (both) {
         if (!alive()) return;
@@ -1165,7 +1177,9 @@
             _dist: curFix() ? distM(biasLL().lat, biasLL().lng, la, lo) : null
           });
         });
-        rankResults(text, out);
+        if (isCat) {
+          out.sort(function (x, y) { return (x._dist == null ? 1e12 : x._dist) - (y._dist == null ? 1e12 : y._dist); });   // category word: nearest first, whatever the name
+        } else rankResults(text, out);
         showResults(out.slice(0, 8), onPick);
       })
       .catch(function (err) {
@@ -1583,7 +1597,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v79i', YB_WEB_SEQ = 44;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v79j', YB_WEB_SEQ = 45;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -2437,7 +2451,7 @@
   }
   function sayAgain() {   // a turn still playing or waiting is about to be dropped: let it be said again (Undo, unmute)
     var cut = (sayNow ? [sayNow] : []).concat(sayQueue).some(function (m) { return m.kind === 'now' || m.kind === 'turn' || m.kind === 'dest'; });
-    if (cut) { delete said.near; delete said.far; }
+    if (cut) { delete said.near; delete said.far; delete said.mid; delete said.long; delete said.lastD; }
   }
   function unlockSpeech() {   // phones only allow speech after a tap
     if (!('speechSynthesis' in window)) return;
@@ -2505,7 +2519,8 @@
     return (Math.round(m / 10) * 10) + ' m';
   }
   function spokenDist(m) {
-    return m >= 1000 ? (m / 1000).toFixed(1) + ' kilometres' : (Math.round(m / 10) * 10) + ' metres';
+    if (m >= 950) { var k = Math.round(m / 100) / 10; return k === 1 ? '1 kilometre' : k + ' kilometres'; }
+    return (m >= 150 ? Math.round(m / 50) * 50 : Math.round(m / 10) * 10) + ' metres';
   }
 
   function navStart(rt, noUpdate) {
@@ -2599,11 +2614,22 @@
     }
     var phrase = stepPhrase(st);
     if (muted) return;
+    // v79j: calls at about 1 km (freeway speed), 350 m, 200 m and "now", each once; a call is skipped when the one before it was
+    // too close in distance to be worth saying again ("In 350 metres" then "In 200 metres" is fine, "In 260" then "In 200" is not)
     if (d < 100 && !said.near) {
-      said.near = said.far = true;
+      said.near = said.far = said.mid = said.long = true;
       sayStep(st, 'near', phrase + ' now');
-    } else if (d < 350 && d >= 100 && !said.far) {
-      said.far = true;
+    } else if (d < 230 && d >= 100 && !said.mid) {
+      said.mid = said.far = said.long = true;
+      if (!(said.lastD && said.lastD < 300)) sayStep(st, 'far', phrase);
+      said.lastD = d;
+    } else if (d < 350 && d >= 230 && !said.far) {
+      said.far = said.long = true;
+      said.lastD = d;
+      sayStep(st, 'far', phrase);
+    } else if (d < 1100 && d >= 750 && !said.long && (lastKmh || 0) >= 80) {
+      said.long = true;
+      said.lastD = d;
       sayStep(st, 'far', phrase);
     }
   }
