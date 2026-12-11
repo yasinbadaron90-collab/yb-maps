@@ -513,12 +513,12 @@
   // Now, when a route is set, every road within 60 m of the whole route and its speed cameras come in ONE request
   // and are kept on the phone. While the car is within 40 m of a kept route line, the limit, street names and cameras
   // come from there: no server needed while driving, and a trip driven before (work, home) works with no signal.
-  // Off the kept roads (detour, no route): the 500 m list as before. Kept: up to 12 stretches, 45 days, 2.5 MB (app) / 400 KB (browser).
+  // Off the kept roads (detour, no route): the 500 m list as before. Kept: up to 12 stretches, 45 days, 2.5 MB (app) / 400 KB (browser). v79g: stretches driven with a picked stop are pinned (up to 40, never expire, dropped last).
   var ROADS_KEY = 'yb-maps-roads';
   var CORR_M = 60, CORR_ON_M = 40, CORR_HAVE_M = 25, CORR_STEP_M = 50, CORR_CHUNK = 300;
   // The Android app has its own storage (https://localhost); on github.io the browser app shares it with the dashboard,
   // whose money data must never run out of room, so the browser app keeps far less.
-  var CORR_KEEP = 12, CORR_DAYS = 45, CORR_RETRY_MS = [20000, 60000, 120000];
+  var CORR_KEEP = 12, CORR_PIN_KEEP = 40, CORR_DAYS = 45, CORR_RETRY_MS = [20000, 60000, 120000];
   var CORR_BYTES = location.hostname === 'localhost' ? 2500000 : 400000;
   var KEEP_TAGS = ['highway', 'name', 'ref', 'maxspeed', 'maxspeed:forward', 'maxspeed:backward', 'maxspeed:type', 'source:maxspeed'];
   var corridors = [];              // newest first: {t: last used, ft: fetched, pts:[{lat,lon}], bb:[s,w,n,e], ways:[{id,tags,geometry,bb}], cams:[{id,lat,lon,max}]}
@@ -570,26 +570,34 @@
         var g = a[2].map(function (x) { return { lat: x[0], lon: x[1] }; });
         return { id: a[0], tags: a[1], geometry: g, bb: bbOf(g, 0) };
       }),
-      cams: r.cams || []
+      cams: r.cams || [], pin: r.pin ? 1 : 0
     };
   }
   function corrPack(c) {
     var r6 = function (v) { return Math.round(v * 1e6) / 1e6; };
     return {
-      t: c.t, ft: c.ft,
+      t: c.t, ft: c.ft, pin: c.pin ? 1 : 0,
       line: c.pts.map(function (p) { return [r6(p.lat), r6(p.lon)]; }),
       ways: c.ways.map(function (w) { return [w.id, w.tags, w.geometry.map(function (g) { return [r6(g.lat), r6(g.lon)]; })]; }),
       cams: c.cams
     };
   }
+  function hasStopPts() { return stops.some(function (s) { return s.pt; }); }   // an empty stop row does not pin a trip
   function corrSave() {
-    corridors.sort(function (a, b) { return b.t - a.t; });
-    while (corridors.length > CORR_KEEP) corridors.pop();
-    var packed = corridors.map(corrPack);
-    while (packed.length) {                       // too big for the phone's store: drop the oldest stretch and try again
-      var txt = JSON.stringify(packed);
-      if (txt.length <= CORR_BYTES) { try { localStorage.setItem(ROADS_KEY, txt); return; } catch (e) {} }
-      packed.pop();
+    // v79g: stretches driven with stops (the carpool runs) are PINNED: they never expire and are dropped last, so a run driven
+    // once keeps its speed limits and cameras with no server needed, whatever the OSM servers do afterwards
+    corridors.sort(function (a, b) { return ((b.pin ? 1 : 0) - (a.pin ? 1 : 0)) || (b.t - a.t); });
+    var unp = 0, kept = [];
+    corridors.forEach(function (c2) { if (c2.pin) { if (kept.length < CORR_PIN_KEEP) kept.push(c2); } else if (unp++ < CORR_KEEP) kept.push(c2); });
+    corridors = kept;
+    var packed = corridors.map(corrPack), sizes = packed.map(function (p) { return JSON.stringify(p).length + 1; });
+    var total = 2; sizes.forEach(function (n) { total += n; });
+    while (packed.length && total > CORR_BYTES) {   // too big for the phone's store: drop the oldest stretch (sizes counted once, not re-stringified)
+      if (corridors[packed.length - 1] && corridors[packed.length - 1].pin) dlog('roads kept on the phone: store full, dropped the oldest pinned stretch');
+      total -= sizes.pop(); packed.pop();
+    }
+    while (packed.length) {                         // a write can still fail (storage quota): drop one more and retry
+      try { localStorage.setItem(ROADS_KEY, JSON.stringify(packed)); return; } catch (e) { packed.pop(); }
     }
     try { localStorage.removeItem(ROADS_KEY); } catch (e) {}
   }
@@ -597,7 +605,7 @@
     var savedRoads = JSON.parse(localStorage.getItem(ROADS_KEY) || '[]');
     var oldest = Date.now() - CORR_DAYS * 86400000;
     if (Array.isArray(savedRoads)) savedRoads.forEach(function (r) {
-      if (r && (r.ft || r.t) > oldest && r.line && r.line.length && r.ways) corridors.push(corrUnpack(r));   // 45 days after it was fetched, used or not
+      if (r && (r.pin || (r.ft || r.t) > oldest) && r.line && r.line.length && r.ways) corridors.push(corrUnpack(r));   // 45 days after it was fetched, used or not
     });
   } catch (e) { corridors = []; }
 
@@ -645,7 +653,7 @@
       miss.push(!c); if (!c) nMiss++;
     });
     var now = Date.now();
-    used.forEach(function (c) { c.t = now; });   // stretches this route uses are kept longest
+    used.forEach(function (c) { c.t = now; if (hasStopPts()) c.pin = 1; });   // stretches this route uses are kept longest; with stops = pinned (v79g)
     if (nMiss <= 2) {
       if (used.length) corrSave();
       dlog(used.length ? 'roads along route: on the phone already (' + used.length + ' part' + (used.length === 1 ? '' : 's') + ')' : 'roads along route: route too short to ask');
@@ -686,7 +694,7 @@
           }
         });
         if (!ways.length) throw new Error('no roads in the answer');   // a route always has roads: something went wrong
-        corridors.unshift({ t: Date.now(), ft: Date.now(), pts: chunks[k], bb: bbOf(chunks[k], CORR_M), ways: ways, cams: cams });
+        corridors.unshift({ t: Date.now(), ft: Date.now(), pin: hasStopPts() ? 1 : 0, pts: chunks[k], bb: bbOf(chunks[k], CORR_M), ways: ways, cams: cams });
         corrSave();
         rebuildCorrCams();
         got++; nWays += ways.length; nCams += cams.length;
@@ -694,8 +702,9 @@
       }).catch(function (e) {
         corrBusy = false;
         dlog('roads along route failed (part ' + (k + 1) + ' of ' + chunks.length + '): ' + String(e && e.message || e).slice(0, 60) +
-             (tries < CORR_RETRY_MS.length ? ' - again in ' + CORR_RETRY_MS[tries] / 1000 + ' s' : ' - giving up, the 500 m list carries on'));
+             (tries < CORR_RETRY_MS.length ? ' - again in ' + CORR_RETRY_MS[tries] / 1000 + ' s' : ' - then every 10 min for 2 h; the 500 m list carries on'));
         if (tries < CORR_RETRY_MS.length && gen === corrGen) corrTimer = setTimeout(function () { fetchCorridor(gen, tries + 1); }, CORR_RETRY_MS[tries]);
+        else if (gen === corrGen && tries < CORR_RETRY_MS.length + 12) corrTimer = setTimeout(function () { fetchCorridor(gen, tries + 1); }, 600000);   // v79g: keep asking for good: ask again every 10 min while this route is set
       });
     }
     next(0);
@@ -1572,7 +1581,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v79f', YB_WEB_SEQ = 41;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v79g', YB_WEB_SEQ = 42;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
