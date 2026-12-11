@@ -259,7 +259,7 @@
     speak('Speed limit ' + val, 'info', 4000);
   }
   function showLimit(val, guess) {
-    if (val != null && val !== currentLimit) sayLimit(val, guess);
+    if (val != null && val !== currentLimit) { sayLimit(val, guess); dlog('limit ' + val + (guess ? ' (guess)' : '') + (curWay ? ' on ' + curWay.name + ' (id ' + curWay.id + ')' : '')); }
     currentLimit = val;
     limitEl.classList.toggle('guess', !!guess && val != null);
     if (val == null) {
@@ -408,6 +408,7 @@
     return v;
   }
   // ---------- Your own limits (typed in while parked) and the K53 / National Road Traffic Regulations defaults ----------
+  var NAME_LIMITS = { 'settlers way': 120 };
   var LIMOV_KEY = 'yb-maps-limits', FLAGS_KEY = 'yb-maps-flags';
   function lsGet(k, d) { try { var v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
   function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
@@ -450,6 +451,7 @@
     if (best.tags.name || best.tags.ref) showStreet(best.tags.name || best.tags.ref);   // an unnamed road changes nothing
     var guess = false;
     var ov = lsGet(LIMOV_KEY, {})[best.id];
+    if (ov == null && /^(motorway|trunk|primary)$/.test(best.tags.highway || '')) { var nk = String(best.tags.name || '').toLowerCase(); if (Object.prototype.hasOwnProperty.call(NAME_LIMITS, nk)) ov = NAME_LIMITS[nk]; }   // v79h: roads whose OSM pieces carry a wrong number (Settlers Way is 120 all along)
     var val = ov != null ? ov : wayLimit(best.tags, moving ? angDiff(bestB, heading) < 90 : null);
     if (val === undefined) return;                           // one-way-only limits and we are not moving: keep the sign
     if (val == null) {                                       // OSM has no limit here: ask TomTom (once per road stretch)
@@ -1581,7 +1583,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v79g', YB_WEB_SEQ = 42;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v79h', YB_WEB_SEQ = 43;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -2485,7 +2487,10 @@
     if (st.type === 'roundabout' || st.type === 'rotary') {
       return 'Take the ' + (st.exit ? ordinal(st.exit) + ' exit' : 'exit') + ' at the roundabout' + onto;
     }
-    if (st.type === 'fork') return 'Keep ' + (w || 'straight') + (st.name ? ' onto ' + st.name : '');
+    // v79h: a freeway exit says its number, a fork on a numbered road says the road ("Take exit 11 onto the M17", "Keep left onto the M17")
+    var tgt = st.road ? 'the ' + st.road : st.name;
+    if (st.exitNo && st.type !== 'roundabout' && st.type !== 'rotary') return 'Take exit ' + st.exitNo + (tgt ? ' onto ' + tgt : '');
+    if (st.type === 'fork') return 'Keep ' + (w || 'straight') + (tgt ? ' onto ' + tgt : '');
     if (st.modifier === 'uturn') return 'Make a U-turn';
     if (st.type === 'continue' || st.type === 'new name' || !w || st.modifier === 'straight') {
       return 'Continue straight' + onto;
@@ -2515,6 +2520,8 @@
           type: s.maneuver.type,
           modifier: s.maneuver.modifier,
           exit: s.maneuver.exit,
+          exitNo: s.maneuver.exitNo || '',
+          road: s.road || '',
           name: s.name || '',
           lat: s.maneuver.location[1],
           lon: s.maneuver.location[0]
@@ -2675,7 +2682,7 @@
     if (!p || t === 'DIRECTION_INFO') return null;
     var ang = i.turnAngleInDecimalDegrees || 0;
     var side = ang < -10 ? 'left' : ang > 10 ? 'right' : 'straight';
-    var o = { type: 'turn', modifier: 'straight', exit: i.roundaboutExitNumber, location: [p.longitude, p.latitude] };
+    var o = { type: 'turn', modifier: 'straight', exit: i.roundaboutExitNumber, exitNo: i.exitNumber ? String(i.exitNumber).trim() : '', location: [p.longitude, p.latitude] };
     switch (m) {
       case 'DEPART': o.type = 'depart'; break;
       case 'ARRIVE': case 'ARRIVE_LEFT': case 'ARRIVE_RIGHT': o.type = 'arrive'; break;
@@ -2698,7 +2705,7 @@
       default: return null; // straight on / follow the road: nothing to announce
     }
     var name = i.street || (i.roadNumbers && i.roadNumbers[0]) || '';
-    return { maneuver: o, name: name };
+    return { maneuver: o, name: name, road: (i.roadNumbers && i.roadNumbers[0]) || '' };
   }
 
   // TomTom answer -> same shape the OSRM route has, so drawing + voice are shared
