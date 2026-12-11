@@ -1,7 +1,7 @@
 {
- "code": 26121102,
- "name": "V2 build 2 (11 Dec 2026)",
+ "code": 26121103,
+ "name": "V2 build 3 (11 Dec 2026): YB icon, splash, TomTom speed limits",
  "file": "YB-Maps-V2.apk",
- "sha256": "874a40ed887b897ecfd0ffc9ca52ea136c028bb313b1bfe842664be9a5b27f30",
- "size": 59550052
+ "sha256": "7e9842c65bb672b90ad737d32dcd628a54440a89b5ee09e8d7e09cdd578e61a3",
+ "size": 59582989
 }
