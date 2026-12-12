@@ -17,9 +17,8 @@
   var OVERPASS_URLS = [
     'https://overpass-api.de/api/interpreter',
     'https://z.overpass-api.de/api/interpreter',
-    'https://lz4.overpass-api.de/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter'
-  ];
+    'https://lz4.overpass-api.de/api/interpreter'
+  ];   // v80: kumi.systems dropped
   var LIMIT_REFETCH_M = 150;     // re-fetch the road list after moving this far from where it was fetched
   var LIMIT_MIN_INTERVAL_MS = 3000;
   var HEADING_MIN_SPEED = 1.5;   // m/s, below this GPS heading is unreliable
@@ -334,7 +333,7 @@
             done = true; clearTimeout(timer);
             if (Date.now() >= ovDownUntil) {   // requests that were already out when a pause began do not lengthen it
               ovDownN++;
-              var waitS = Math.min(600, 30 * Math.pow(2, ovDownN - 1));
+              var waitS = Math.min(60, 15 * Math.pow(2, ovDownN - 1));   // v80
               ovDownUntil = Date.now() + waitS * 1000;
               dlog('every OSM data server failed (' + ovDownN + ' in a row): none asked for ' + waitS + ' s');
             }
@@ -1597,7 +1596,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v79k', YB_WEB_SEQ = 46;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v80', YB_WEB_SEQ = 47;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
