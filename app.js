@@ -28,6 +28,8 @@
     living_street: 1, service: 1, road: 1
   };
 
+  var GL = !!window.YB_GL;   // v82: 3D vector map (see gl/gl-shim.js); off unless Settings > 3D map is on
+  var glHead = false;
   var map = L.map('map', { zoomControl: false, attributionControl: true })
     .setView(DEFAULT_CENTER, 17);
 
@@ -95,9 +97,10 @@
     heading = deg;
     if (marker) {
       var svg = marker.getElement() && marker.getElement().querySelector('svg');
-      if (svg) svg.style.transform = 'rotate(' + shownHeading + 'deg)';
+      if (svg) svg.style.transform = 'rotate(' + (GL && glHead ? 0 : shownHeading) + 'deg)';
     }
     if (rotOn) setMapRot();
+    if (GL && glHead && compassSvg) compassSvg.style.transform = 'rotate(' + (-shownHeading) + 'deg)';
   }
 
   function bearing(a, b) {
@@ -1560,6 +1563,42 @@
     return { ok: ok, skipped: skipped };
   }
 
+  // v82: 3D map download. Files come from the app's web site and are kept in the phone (IndexedDB), so the map then works offline.
+  var GL_BASE = 'https://yasinbadaron90-collab.github.io/yb-maps/gl/';
+  function glDownload(say) {
+    var names = ['maplibre-gl.js', 'maplibre-gl.css', 'pmtiles.js', 'gl-shim.js', 'style.json'];
+    var stacks = ['Noto Sans Regular', 'Noto Sans Medium', 'Noto Sans Italic'], ranges = ['0-255', '256-511', '8192-8447'];
+    var glyphs = {}, G = window.ybGl;
+    function get(url, onProg) {
+      return fetch(url, { cache: 'no-cache' }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        var total = Number(r.headers.get('content-length')) || 0;
+        if (!onProg || !r.body || !r.body.getReader) return r.arrayBuffer();
+        var rd = r.body.getReader(), parts = [], got = 0;
+        return (function pump() {
+          return rd.read().then(function (x) {
+            if (x.done) { var out = new Uint8Array(got), o = 0; parts.forEach(function (c) { out.set(c, o); o += c.length; }); return out.buffer; }
+            parts.push(x.value); got += x.value.length; onProg(got, total); return pump();
+          });
+        })();
+      });
+    }
+    var chain = Promise.resolve();
+    names.forEach(function (n) { chain = chain.then(function () { say('Downloading ' + n + '…'); return get(GL_BASE + n).then(function (b) { return G.put(n, b); }); }); });
+    stacks.forEach(function (st) { ranges.forEach(function (rg) {
+      chain = chain.then(function () { return get(GL_BASE + 'fonts/' + encodeURIComponent(st) + '/' + rg + '.pbf').then(function (b) { glyphs[st + '/' + rg + '.pbf'] = b; }); });
+    }); });
+    chain = chain.then(function () { return G.put('glyphs', glyphs); });
+    chain = chain.then(function () {
+      return get(GL_BASE + 'ct.pmtiles', function (got, total) { say('Downloading Cape Town map… ' + (total ? Math.round(got * 100 / total) + '%' : Math.round(got / 1048576) + ' MB')); })
+        .then(function (b) {
+          if (b.byteLength < 20000000 || String.fromCharCode.apply(null, new Uint8Array(b, 0, 7)) !== 'PMTiles') throw new Error('map file incomplete');
+          return G.put('ct.pmtiles', new Blob([b]));   // a Blob lives on disk, not in memory
+        });
+    });
+    return chain.then(function () { return G.put('ready', String(Date.now())); });
+  }
+
   function showSettings() {
     // tap the cog again to hide the panel
     if (resultsEl.querySelector('.settings')) { resultsEl.innerHTML = ''; return; }
@@ -1593,11 +1632,26 @@
         '<div class="srow"><button id="moveimport" type="button">Import</button></div>' +
         '<p id="movemsg" class="state" style="margin-top:8px;font-size:13px"></p>' +
       '</div>' +
+      '<div class="srow" style="margin-top:8px"><button id="gl3d" type="button" class="btn2">' + (GL ? '🧭 3D map is ON. Back to classic map' : '🧭 Turn on 3D map (downloads 30 MB once)') + '</button></div>' +
+      '<p id="gl3dmsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400">' + (window.YB_GL_FAIL ? '3D map could not start (' + esc(String(window.YB_GL_FAIL)) + '), using classic map.' : 'Tilted dark map that works without signal. Cape Town area only.') + '</p>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 79</p>';
     resultsEl.appendChild(box);
     document.getElementById('limpanel').addEventListener('click', showLimitPanel);
+    document.getElementById('gl3d').addEventListener('click', function () {
+      var btn = this, gm = document.getElementById('gl3dmsg');
+      if (GL) { try { localStorage.setItem('yb-maps-gl', '0'); } catch (e) {} location.reload(); return; }
+      if (!window.ybGl) { gm.textContent = 'Not supported on this phone.'; return; }
+      btn.disabled = true;
+      window.ybGl.get('ready').then(function (r) {
+        if (r) return true;
+        return glDownload(function (t) { gm.textContent = t; });
+      }).then(function () {
+        try { localStorage.setItem('yb-maps-gl', '1'); } catch (e) {}
+        location.reload();
+      }, function (e) { btn.disabled = false; gm.textContent = 'Download failed (' + esc(String(e && e.message || e)) + '). Check signal and try again.'; });
+    });
     document.getElementById('movetoggle').addEventListener('click', function () {
       var open = document.getElementById('movepanel').classList.toggle('hidden') === false;
       this.textContent = '📦 Move settings to another app ' + (open ? '▾' : '▸');
@@ -2728,6 +2782,7 @@
   function trimRouteLine() {
     var ln = routeLine;
     if (!ln || !ln._ll) return;
+    if (GL && routeIdx === lastTrimIdx) return;   // 3D map: redraw only when the car has passed a new point
     ln.setLatLngs(ln._ll.slice(routeIdx));
     if (ln._extra) { ln._extra.clearLayers(); drawTrafficParts(ln._extra, ln._ll, ln._tsec, routeIdx); }
     lastTrimIdx = routeIdx;
@@ -3108,7 +3163,7 @@
     renderRoutes();
     applyRoute(true);
     routeIdx = u.idx; tripFrac = u.frac;      // carry on from where we were on the route
-    trimRouteLine();
+    lastTrimIdx = -1; trimRouteLine();
     setTripText();
     if (u.steps && steps) {
       steps = u.steps; stepIdx = u.stepIdx; said = u.said;
@@ -3560,7 +3615,7 @@
   // rotation then cancels out and it points up. Not used while previewing a route or when north-up is chosen.
   var HEADUP_KEY = 'yb-maps-headup';   // '1' = turn the map to the driving direction (default: north-up, labels always upright)
   var northLock = true;
-  try { northLock = localStorage.getItem(HEADUP_KEY) !== '1'; } catch (e) {}
+  try { northLock = localStorage.getItem(HEADUP_KEY) !== '1'; if (GL && localStorage.getItem(HEADUP_KEY) == null) northLock = false; } catch (e) {}
   var mapEl = document.getElementById('map');
   var compassEl = document.getElementById('compass');
   var compassSvg = compassEl.querySelector('svg');
@@ -3584,7 +3639,25 @@
     mapEl.style.transform = 'rotate(' + (-shownHeading) + 'deg)';
     compassSvg.style.transform = 'rotate(' + (-shownHeading) + 'deg)';
   }
+  function glPad(on) { var vw = window.innerWidth, vh = window.innerHeight; return { top: on ? Math.round(vh * (vw > vh ? 0.1 : 0.2)) : 0, bottom: 0, left: 0, right: 0 }; }
+  function glApplyRotation() {          // v82: the 3D map turns and tilts by itself; nothing to rotate with CSS
+    var want = wantRot();
+    compassEl.classList.toggle('hidden', !routePts);
+    compassEl.classList.toggle('on', !northLock);
+    compassEl.setAttribute('aria-pressed', northLock ? 'false' : 'true');
+    document.getElementById('attrib').classList.remove('hidden');
+    if (want === glHead) return;
+    glHead = want;
+    compassSvg.style.transition = 'none';
+    compassSvg.style.transform = want ? 'rotate(' + (-shownHeading) + 'deg)' : '';
+    void compassSvg.offsetWidth;
+    compassSvg.style.transition = '';
+    var svg = marker && marker.getElement() && marker.getElement().querySelector('svg');
+    if (svg) svg.style.transform = 'rotate(' + (want ? 0 : shownHeading) + 'deg)';
+    map.glCamera(want ? shownHeading : 0, want ? 60 : 0, glPad(want), 700);
+  }
   function applyRotation() {
+    if (GL) return glApplyRotation();
     var want = wantRot();
     compassEl.classList.toggle('hidden', !routePts);
     compassEl.classList.toggle('on', !northLock);
@@ -3687,7 +3760,8 @@
     if (firstFix || Date.now() > pauseFollowUntil) {
       var z = (firstFix || resetZoom) ? (routePts ? 16 : 17) : map.getZoom();
       resetZoom = false;
-      map.setView(latlng, z, { animate: !firstFix });
+      if (GL && glHead) map.glFollow(latlng, z, shownHeading, 60, glPad(true));
+      else map.setView(latlng, z, { animate: !firstFix });
     }
     recenterBtn.classList.toggle('hidden', !firstFix && Date.now() > pauseFollowUntil);
     firstFix = false;
