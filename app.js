@@ -10,15 +10,14 @@
   // a real one gave an error page (its database missing), so it may recover; a failing server costs one fast request.
   // v79: drivelogs 21-23 (10 Dec, on the phone): maps.mail.ru (SSL error), overpass.osm.jp (host not found) and
   // overpass.openstreetmap.ru (connect error after 12 s) failed 100% of the time and are dropped. overpass.kumi.systems
-  // and overpass.private.coffee gave an error page in the work-sandbox check (database missing) so kumi stays last.
+  // and overpass.private.coffee gave an error page in the work-sandbox check (database missing) so kumi stays last (v80: kumi.systems was dropped).
   // The two mirrors of overpass-api.de are new and NOT yet proven from a phone: read the next drive log. Two servers are
   // now asked at the same moment (see overpass()) so one dead server no longer costs the wait.
   var OVERPASS_URLS = [
     'https://overpass-api.de/api/interpreter',
     'https://z.overpass-api.de/api/interpreter',
-    'https://lz4.overpass-api.de/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter'
-  ];
+    'https://lz4.overpass-api.de/api/interpreter'
+  ];   // v80: kumi.systems dropped (drivelog_26: an answer that is not JSON every time)
   var LIMIT_REFETCH_M = 150;     // re-fetch the road list after moving this far from where it was fetched
   var LIMIT_MIN_INTERVAL_MS = 3000;
   var HEADING_MIN_SPEED = 1.5;   // m/s, below this GPS heading is unreliable
@@ -293,7 +292,7 @@
   var ovBadUntil = {};
   // v70: drivelog_16: with every server down, the speed-camera list and the road list asked again every 30 s for the whole
   // 45 min drive (about 190 failed requests, and on after arriving). Now, when every server fails, nothing is asked for a
-  // while: 30 s, then 1, 2, 4, 8 and at most 10 min; any good answer ends it. Callers get the usual "busy" failure at once.
+  // while: 15, 30 and at most 60 s (v80; was 30 s up to 10 min); any good answer ends it. Callers get the usual "busy" failure at once.
   var ovDownUntil = 0, ovDownN = 0;
   function dlog(t) { try { if (typeof ybd === 'function') ybd(t); } catch (e) {} }
   function overpass(q, perServerMs) {
@@ -331,7 +330,7 @@
             done = true; clearTimeout(timer);
             if (Date.now() >= ovDownUntil) {   // requests that were already out when a pause began do not lengthen it
               ovDownN++;
-              var waitS = Math.min(600, 30 * Math.pow(2, ovDownN - 1));
+              var waitS = Math.min(60, 15 * Math.pow(2, ovDownN - 1));   // v80: 15, 30, 60 s at most (was up to 10 min)
               ovDownUntil = Date.now() + waitS * 1000;
               dlog('every OSM data server failed (' + ovDownN + ' in a row): none asked for ' + waitS + ' s');
             }
