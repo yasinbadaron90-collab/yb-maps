@@ -77,8 +77,64 @@
   </div>
 </div>
 
-<script src="vendor/leaflet.js"></script>
-<script src="native-bridge.js"></script>
-<script src="app.js"></script>
+<script>
+/* v82: 3D map boot. Off by default (classic Leaflet map). When Settings > 3D map has downloaded the files into
+   this phone (IndexedDB "ybgl") and switched it on, MapLibre + the Cape Town map file load from there, offline. */
+(function () {
+  var APP = ['native-bridge.js', 'app.js'];
+  function open() { return new Promise(function (res, rej) { var r = indexedDB.open('ybgl', 1); r.onupgradeneeded = function () { r.result.createObjectStore('f'); }; r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
+  function tx(mode, fn) { return open().then(function (db) { return new Promise(function (res, rej) { var t = db.transaction('f', mode), q = fn(t.objectStore('f')); t.oncomplete = function () { res(q && q.result); }; t.onerror = function () { rej(t.error); }; }); }); }
+  window.ybGl = { get: function (k) { return tx('readonly', function (s) { return s.get(k); }); }, put: function (k, v) { return tx('readwrite', function (s) { return s.put(v, k); }); }, del: function (k) { return tx('readwrite', function (s) { return s['delete'](k); }); } };
+  function add(src, next) { var s = document.createElement('script'); s.src = src; s.onload = next; s.onerror = next; document.body.appendChild(s); }
+  function start(i) { i = i || 0; if (i < APP.length) add(APP[i], function () { start(i + 1); }); }
+  function classic() { add('vendor/leaflet.js', function () { start(0); }); }
+  var begun = false;
+  function go(f) { if (begun) return; begun = true; f(); }
+  var on = false;
+  try {
+    if (/[?&]classic=1/.test(location.search)) localStorage.setItem('yb-maps-gl', '0');   // escape hatch: open the app with ?classic=1
+    on = localStorage.getItem('yb-maps-gl') === '1';
+    var note = localStorage.getItem('yb-maps-gl-note'); if (note) { window.YB_GL_FAIL = note; localStorage.removeItem('yb-maps-gl-note'); }
+  } catch (e) {}
+  if (!on || !window.indexedDB) { go(classic); return; }
+  try {   // last 3D start never finished (crash / no WebGL): go back to the classic map and say so
+    var cv = document.createElement('canvas');
+    var tries = Number(localStorage.getItem('yb-maps-gl-boot')) || 0;   // starts that never finished (cleared when the map loads); 2 in a row = give up
+    if (tries >= 2 || !(cv.getContext('webgl2') || cv.getContext('webgl'))) {
+      localStorage.setItem('yb-maps-gl', '0'); localStorage.removeItem('yb-maps-gl-boot');
+      window.YB_GL_FAIL = 'it did not start last time'; go(classic); return;
+    }
+    localStorage.setItem('yb-maps-gl-boot', String(tries + 1));
+  } catch (e) {}
+  var G = window.ybGl, FILES = ['maplibre-gl.js', 'pmtiles.js', 'gl-shim.js'];
+  function blobUrl(buf) { return URL.createObjectURL(new Blob([buf], { type: 'text/javascript' })); }
+  function seq(i, urls, done) { if (begun) return done('late'); if (i >= urls.length) return done(); var s = document.createElement('script'); s.src = urls[i]; s.onload = function () { seq(i + 1, urls, done); }; s.onerror = function () { done('script ' + i); }; document.body.appendChild(s); }
+  Promise.all([G.get('ready'), G.get('style.json'), G.get('ct.pmtiles'), G.get('maplibre-gl.css'), G.get('glyphs')].concat(FILES.map(function (f) { return G.get(f); }))).then(function (r) {
+    for (var i = 0; i < r.length; i++) if (!r[i]) throw new Error('3D map files missing');
+    var st = document.createElement('style'); st.textContent = new TextDecoder().decode(r[3]); document.head.appendChild(st);
+    var gl = r[4];
+    window.YB_GLASSETS = {
+      style: JSON.parse(new TextDecoder().decode(r[1])),
+      file: new File([r[2]], 'ct.pmtiles'),
+      glyph: function (p) { var k = decodeURIComponent(p); var b = gl[k]; return b ? Promise.resolve(b) : Promise.reject(new Error('no glyph ' + k)); }
+    };
+    if (begun) return;
+    var magic = r[2].slice ? r[2].slice(0, 7) : null;
+    return (magic && magic.arrayBuffer ? magic.arrayBuffer() : Promise.resolve(magic)).then(function (m) {
+      if (!m || new TextDecoder().decode(m) !== 'PMTiles') throw new Error('map file damaged');
+      seq(0, FILES.map(function (f, i) { return blobUrl(r[5 + i]); }), function (err) {
+        if (begun) return;
+        if (err || !window.maplibregl || !window.L || !window.L.map) { try { localStorage.removeItem('yb-maps-gl-boot'); } catch (e) {} window.YB_GL_FAIL = err || 'engine'; go(classic); return; }
+        go(function () { window.YB_GL = true; start(0); });
+      });
+    });
+  })['catch'](function (e) { try { localStorage.removeItem('yb-maps-gl-boot'); } catch (e2) {} window.YB_GL_FAIL = String(e && e.message || e); go(classic); });
+  setTimeout(function () {      // storage hung: do not leave a blank screen
+    if (begun) return;
+    try { localStorage.removeItem('yb-maps-gl-boot'); } catch (e) {}
+    window.YB_GL_FAIL = 'storage did not answer'; go(classic);
+  }, 8000);
+})();
+</script>
 </body>
 </html>
