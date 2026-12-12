@@ -146,3 +146,10 @@ Not in any repo: the source exists only as `YB-Maps-Android-source-vNN.zip` that
 - `fetchRoutes` -> `free()`: OSRM first (offline route first when `navigator.onLine === false`); if OSRM fails, `offlineRoute()` answers in the same shape as OSRM (geometry, legs[].steps). The route then says "No live traffic (offline route)".
 - `offCompare()`: when the road file is loaded and TomTom answered, one log line `offline vs online: km min / km min` goes to the debug log, to compare the two engines on real trips.
 - Road data (c) OpenStreetMap contributors (ODbL): the credit is shown in Settings.
+
+## v84: offline place search
+- `gl/ct.search.gz` (about 0.5 MB, tab-separated `S|O, name, category, lat, lon`; ~44,500 rows: street segments bucketed per 0.012 degree cell plus named places) built by `mks.py` from the BBBike Cape Town extract (OpenStreetMap). Hosted on Pages, downloaded together with offline routing (`offDownload`), stored in IndexedDB key `offs-data`.
+- app.js block "v84: offline place search": `offsLoad` (parses to memory on first use), `offSearch(text)` (accent-stripped token prefix match, house numbers ignored, ranked by prefix then distance from `lastLatLng`), `offlineSearchShow`.
+- Hooks: `search()` goes offline first when `navigator.onLine === false`; the `osmSearch` failure branch falls back to it before "Search failed".
+- Settings button now "Offline routing and search"; Remove deletes all four keys.
+- No house numbers, no phone or hours. sw.js `yb-maps-v84`; OTA seq 51.
