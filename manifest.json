@@ -1,6 +1,6 @@
 {
-  "ver": "v80",
-  "seq": 47,
+  "ver": "v81",
+  "seq": 48,
   "minBinary": 28,
   "files": {
     "index.html": {
@@ -9,14 +9,14 @@
       "sha256": "c13ba0f7eafc1a40f23857de3e91b2d0a2fc9da1017ff6ced0b62ea0e0046a68"
     },
     "app.js": {
-      "sha": "5748334325fd61a5bba18e363335d3484400a139e9a3a866e284c7b2638cfce6",
-      "size": 216097,
-      "sha256": "5748334325fd61a5bba18e363335d3484400a139e9a3a866e284c7b2638cfce6"
+      "sha": "e994e995cf210d13a42ced451c61f6296a4c77435d3cd69ca492eb03df12ef98",
+      "size": 224236,
+      "sha256": "e994e995cf210d13a42ced451c61f6296a4c77435d3cd69ca492eb03df12ef98"
     },
     "style.css": {
-      "sha": "5d903221bbaca3cc02f3d462d4f251013a345a18d67ffe943fbd88c899df2324",
-      "size": 37471,
-      "sha256": "5d903221bbaca3cc02f3d462d4f251013a345a18d67ffe943fbd88c899df2324"
+      "sha": "bfcc5128339e4a827cafdfa6926521de8b3ac8302421431e7efab846731fb846",
+      "size": 37681,
+      "sha256": "bfcc5128339e4a827cafdfa6926521de8b3ac8302421431e7efab846731fb846"
     },
     "native-bridge.js": {
       "sha": "c4a4f46f308a346cd97f493ad0cf47b03c94df5e4f3e4d2717055d17f66c4138",
