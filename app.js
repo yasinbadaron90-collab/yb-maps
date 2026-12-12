@@ -1563,6 +1563,90 @@
     return { ok: ok, skipped: skipped };
   }
 
+  // v83: offline routing. A road file of Cape Town (OpenStreetMap, 7 MB download) and a small router run inside the phone.
+  // Used only when TomTom and OSRM cannot be reached (no signal). It has no live traffic and no turn restrictions.
+  var OFFR = { r: null, loading: null };
+  function offLoad() {
+    if (OFFR.r) return Promise.resolve(OFFR.r);
+    if (OFFR.loading) return OFFR.loading;
+    if (!window.ybGl) return Promise.reject(new Error('no storage'));
+    OFFR.loading = Promise.all([window.ybGl.get('offr-js'), window.ybGl.get('offr-graph')]).then(function (x) {
+      if (!x[0] || !x[1]) throw new Error('offline routing not downloaded');
+      return new Promise(function (res, rej) {
+        if (window.YbRouter) return res();
+        var s = document.createElement('script');
+        s.src = URL.createObjectURL(new Blob([x[0]], { type: 'text/javascript' }));
+        s.onload = function () { res(); };
+        s.onerror = function () { rej(new Error('router script')); };
+        document.head.appendChild(s);
+      }).then(function () {
+        return (x[1].arrayBuffer ? x[1].arrayBuffer() : Promise.resolve(x[1]));
+      }).then(function (ab) { OFFR.r = window.YbRouter.load(ab); return OFFR.r; });
+    }).catch(function (e) { OFFR.loading = null; throw e; });
+    return OFFR.loading;
+  }
+  function offlineRoute(a, b, via, hdg) {
+    return offLoad().then(function (R) {
+      var pts = [a].concat(via || [], [b]), legs = [], coords = [], dist = 0, dur = 0, i;
+      for (i = 0; i < pts.length; i++) if (!R.covers(pts[i].lat, pts[i].lng)) throw new Error('outside the offline map');
+      for (i = 0; i < pts.length - 1; i++) {
+        var o = R.route(pts[i].lat, pts[i].lng, pts[i + 1].lat, pts[i + 1].lng, i === 0 ? hdg : null);
+        if (!o || o.error || !o.coords.length) throw new Error('no offline route');
+        legs.push({ steps: o.steps });
+        for (var k = 0; k < o.coords.length; k++) { if (i > 0 && k === 0) continue; coords.push([o.coords[k][1], o.coords[k][0]]); }
+        dist += o.distance; dur += o.duration;
+      }
+      return { geometry: { coordinates: coords }, distance: dist, duration: dur, delay: 0, legs: legs, offline: true };
+    });
+  }
+  // when the offline map is on and TomTom answered: write both answers to the log so they can be compared
+  function offCompare(a, b, via, tt) {
+    if (!OFFR.r || !tt) return;
+    setTimeout(function () {
+      try {
+        offlineRoute(a, b, via).then(function (o) {
+          if (typeof ybd === 'function') ybd('offline vs online: ' + (o.distance / 1000).toFixed(1) + ' km ' + Math.round(o.duration / 60) + ' min / ' +
+            ((tt.distance || 0) / 1000).toFixed(1) + ' km ' + Math.round((tt.duration || 0) / 60) + ' min');
+        }, function () {});
+      } catch (e) {}
+    }, 0);
+  }
+  function offDownload(say) {
+    var G = window.ybGl;
+    function get(url, onProg) {
+      return fetch(url, { cache: 'no-cache' }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        var total = Number(r.headers.get('content-length')) || 0;
+        if (!onProg || !r.body || !r.body.getReader) return r.arrayBuffer();
+        var rd = r.body.getReader(), parts = [], got = 0;
+        return (function pump() {
+          return rd.read().then(function (x) {
+            if (x.done) { var out = new Uint8Array(got), o = 0; parts.forEach(function (c) { out.set(c, o); o += c.length; }); return out.buffer; }
+            parts.push(x.value); got += x.value.length; onProg(got, total); return pump();
+          });
+        })();
+      });
+    }
+    say('Downloading router…');
+    return get(GL_BASE + 'router.js').then(function (js) {
+      if (js.byteLength < 5000 || new TextDecoder().decode(new Uint8Array(js, 0, Math.min(js.byteLength, 400))).indexOf('YB offline router') < 0) throw new Error('router file incomplete');
+      return G.put('offr-js', js);
+    }).then(function () {
+      return get(GL_BASE + 'ct.graph.gz', function (got, total) { say('Downloading Cape Town roads… ' + (total ? Math.round(got * 100 / total) + '%' : Math.round(got / 1048576) + ' MB')); });
+    }).then(function (gz) {
+      var u8 = new Uint8Array(gz);
+      if (u8[0] === 0x1f && u8[1] === 0x8b) {
+        if (typeof DecompressionStream !== 'function') throw new Error('this phone cannot unpack the file');
+        say('Unpacking…');
+        return new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+      }
+      return gz;   // the server already unpacked it
+    }).then(function (ab) {
+      if (ab.byteLength < 15000000 || String.fromCharCode.apply(null, new Uint8Array(ab, 0, 4)) !== 'YBG1') throw new Error('road file incomplete');
+      return G.put('offr-graph', new Blob([ab]));   // a Blob lives on disk, not in memory
+    }).then(function () { return G.put('offr-ready', String(Date.now())); });
+  }
+
   // v82: 3D map download. Files come from the app's web site and are kept in the phone (IndexedDB), so the map then works offline.
   var GL_BASE = 'https://yasinbadaron90-collab.github.io/yb-maps/gl/';
   function glDownload(say) {
@@ -1634,6 +1718,8 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="gl3d" type="button" class="btn2">' + (GL ? '🧭 3D map is ON. Back to classic map' : '🧭 Turn on 3D map (downloads 30 MB once)') + '</button></div>' +
       '<p id="gl3dmsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400">' + (window.YB_GL_FAIL ? '3D map could not start (' + esc(String(window.YB_GL_FAIL)) + '), using classic map.' : 'Tilted dark map that works without signal. Cape Town area only.') + '</p>' +
+      '<div class="srow" style="margin-top:8px"><button id="offr" type="button" class="btn2">🚗 Offline routing ▸</button></div>' +
+      '<p id="offrmsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400">Routes without signal in the Cape Town area, no live traffic. Road data © OpenStreetMap contributors.</p>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 79</p>';
@@ -1652,6 +1738,22 @@
         location.reload();
       }, function (e) { btn.disabled = false; gm.textContent = 'Download failed (' + esc(String(e && e.message || e)) + '). Check signal and try again.'; });
     });
+    (function () {
+      var ob = document.getElementById('offr'), om = document.getElementById('offrmsg');
+      var label = function (on) { ob.textContent = on ? '🚗 Offline routing is ON. Remove it' : '🚗 Turn on offline routing (downloads 7 MB once)'; };
+      if (!window.ybGl) { om.textContent = 'Not supported on this phone.'; ob.disabled = true; return; }
+      window.ybGl.get('offr-ready').then(function (r) { label(!!r); }, function () { label(false); });
+      ob.addEventListener('click', function () {
+        ob.disabled = true;
+        window.ybGl.get('offr-ready').then(function (r) {
+          if (r) {
+            OFFR.r = null; OFFR.loading = null;
+            return Promise.all([window.ybGl.del('offr-ready'), window.ybGl.del('offr-graph'), window.ybGl.del('offr-js')]).then(function () { om.textContent = 'Offline routing removed.'; label(false); });
+          }
+          return offDownload(function (t) { om.textContent = t; }).then(function () { om.textContent = 'Done. Routes now work without signal in the Cape Town area.'; label(true); });
+        }).then(function () { ob.disabled = false; }, function (e) { ob.disabled = false; om.textContent = 'Failed (' + esc(String(e && e.message || e)) + '). Check signal and try again.'; });
+      });
+    })();
     document.getElementById('movetoggle').addEventListener('click', function () {
       var open = document.getElementById('movepanel').classList.toggle('hidden') === false;
       this.textContent = '📦 Move settings to another app ' + (open ? '▾' : '▸');
@@ -2731,12 +2833,30 @@
   // With a TomTom key: the live-traffic fastest route. Otherwise (or if TomTom fails): free OSRM.
   function fetchRoutes(a, b, signal, via, isReroute, hdg) {
     var key = getKey();
-    var free = function () { return fetchOsrm(a, b, signal, via, hdg).then(function (r) { return [r]; }); };
+    var free = function () {
+      var viaOsrm = function () { return fetchOsrm(a, b, signal, via, hdg).then(function (r) { return [r]; }); };
+      var offline = function () { return offlineRoute(a, b, via, hdg).then(function (r) { return [r]; }); };   // v83: the offline roads, when downloaded
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return offline().catch(function () { return viaOsrm(); });
+      // OSRM gets 3 s, or less if it fails sooner; then the offline roads may answer. OSRM still wins if it answers first.
+      return new Promise(function (resolve, reject) {
+        var settled = false, osrmErr = null, offErr = null, offStarted = false, osrmDone = false, offDone = false;
+        function ok(r) { if (!settled) { settled = true; resolve(r); } }
+        function check() { if (!settled && osrmDone && offDone) { settled = true; reject(osrmErr || offErr); } }
+        function startOff() {
+          if (offStarted || settled) return;
+          offStarted = true;
+          if (signal.aborted) { offDone = true; return; }
+          offline().then(ok, function (e) { offErr = e; offDone = true; check(); });
+        }
+        viaOsrm().then(ok, function (e) { osrmErr = e; osrmDone = true; startOff(); check(); });
+        setTimeout(startOff, 3000);
+      });
+    };
     if (!key || (isReroute && Date.now() < ttRefusedUntil)) return free();
     return fetchTomTomRoutes(a, b, signal, key, via, hdg).then(function (rs) {
       if (!rs.length) throw new Error('no route');
       return rs;
-    }).then(function (rs) { ttRouteErr = ''; return rs; }, function (err) {
+    }).then(function (rs) { ttRouteErr = ''; if (!isReroute) offCompare(a, b, via, rs[0]); return rs; }, function (err) {
       if (signal.aborted) throw err;
       noteRefusal(err.status);
       ttRouteErr = err.status ? 'TomTom said ' + err.status : (err.name === 'AbortError' ? 'TomTom timed out' : (String(err.message) === 'no route' ? 'TomTom found no route' : 'TomTom did not answer'));
@@ -2845,8 +2965,8 @@
   }
   // Says that a route was set. "Live traffic" only for a TomTom route (it alone has traffic stretches)
   function announceRoute(rt) {
-    var words = 'Route set, about ' + spokenDur(rt.duration) + (rt.tsec ? ' with live traffic' : '. No live traffic');
-    var why = rt.tsec ? '' : (!getKey() ? ' (no TomTom key saved)' : (ttRouteErr ? ' (' + ttRouteErr + ')' : ''));   // v66: say why there is no live traffic
+    var words = 'Route set, about ' + spokenDur(rt.duration) + (rt.tsec ? ' with live traffic' : (rt.offline ? '. Offline route, no live traffic' : '. No live traffic'));
+    var why = rt.tsec ? '' : (rt.offline ? ' (offline roads, no signal)' : !getKey() ? ' (no TomTom key saved)' : (ttRouteErr ? ' (' + ttRouteErr + ')' : ''));   // v66: say why there is no live traffic
     flash(words + why + (routeViaS.length ? '. With stops: no automatic quicker route' : ''), false, 6000);
     // v65: "Route set" is background news: skipped if a turn instruction or "Stop reached" (drive log: heard 5-8 s late, 3 times at one stop) holds it up
     if (Date.now() - stopSaidAt > 15000) speak(function () { return routeOpts[0] === rt ? words : null; }, 'info', 3000);   // also skipped if the route is gone
@@ -2899,8 +3019,8 @@
       flash(words, false, 15000);
       speak(words, 'route');
     } else if (hadLive && !routeOpts[0].tsec) {
-      flash('Rerouted. No live traffic', false, 8000);
-      speak(function () { return routeOpts.length ? 'Rerouted. No live traffic' : null; });   // not after the route is gone
+      flash(routeOpts[0].offline ? 'Rerouted offline. No live traffic' : 'Rerouted. No live traffic', false, 8000);
+      speak(function () { return routeOpts.length ? (routeOpts[0].offline ? 'Rerouted offline. No live traffic' : 'Rerouted. No live traffic') : null; });   // not after the route is gone
     } else {
       flash('Rerouted', false, 2000);
     }
