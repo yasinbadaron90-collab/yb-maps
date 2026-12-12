@@ -1121,7 +1121,7 @@
       })
       .catch(function () {
         if (!alive()) return;
-        resultsEl.innerHTML = '<div class="msg">Search failed. Try again.</div>';
+        offlineSearchShow(text, onPick, function () { resultsEl.innerHTML = '<div class="msg">Search failed. Try again.</div>'; });   // v84: offline places, if downloaded
       });
   }
 
@@ -1479,6 +1479,7 @@
     autoPickFn = null;
     goAutoText = null;
     var gl = googleLink(text);
+    if (!gl && typeof navigator !== 'undefined' && navigator.onLine === false) return offlineSearchShow(text, onPick, function () { plainSearch(text, onPick, idx); });   // v84: no signal
     if (gl) return googleSearch(gl, onPick, idx);
     var q = splitAreaQuery(text);
     if (q && q.plain) return plainSearch(q.plain, onPick, idx);
@@ -1606,7 +1607,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v83', YB_WEB_SEQ = 50;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v84', YB_WEB_SEQ = 51;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1702,6 +1703,15 @@
         })();
       });
     }
+    function unpack(gz) {
+      var u8 = new Uint8Array(gz);
+      if (u8[0] === 0x1f && u8[1] === 0x8b) {
+        if (typeof DecompressionStream !== 'function') throw new Error('this phone cannot unpack the file');
+        return new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+      }
+      return Promise.resolve(gz);
+    }
+    var roads = function () {
     say('Downloading router…');
     return get(GL_BASE + 'router.js').then(function (js) {
       if (js.byteLength < 5000 || new TextDecoder().decode(new Uint8Array(js, 0, Math.min(js.byteLength, 400))).indexOf('YB offline router') < 0) throw new Error('router file incomplete');
@@ -1720,6 +1730,86 @@
       if (ab.byteLength < 15000000 || String.fromCharCode.apply(null, new Uint8Array(ab, 0, 4)) !== 'YBG1') throw new Error('road file incomplete');
       return G.put('offr-graph', new Blob([ab]));   // a Blob lives on disk, not in memory
     }).then(function () { return G.put('offr-ready', String(Date.now())); });
+    };
+    return G.get('offr-ready').then(function (have) { return have ? null : roads(); }).then(function () {
+      say('Downloading places…');
+      return get(GL_BASE + 'ct.search.gz');
+    }).then(unpack).then(function (ab) {
+      var head = new TextDecoder().decode(new Uint8Array(ab, 0, Math.min(ab.byteLength, 4)));
+      if (ab.byteLength < 500000 || !/^[SO]\t/.test(head)) throw new Error('places file incomplete');
+      return G.put('offs-data', new Blob([ab]));
+    });
+  }
+
+  // v84: offline place search. ~44,000 named streets, suburbs and places of Cape Town (OpenStreetMap), 0.5 MB download.
+  // Used when there is no signal (or the online search fails). No house numbers; opening hours and phone numbers are not in it.
+  var OFFS = { rows: null, loading: null };
+  function offNorm(s) {
+    s = String(s).toLowerCase();
+    try { s = s.normalize('NFD').replace(/[̀-ͯ]/g, ''); } catch (e) {}
+    return s.replace(/[^a-z0-9]+/g, ' ').trim();
+  }
+  function offsLoad() {
+    if (OFFS.rows) return Promise.resolve(OFFS.rows);
+    if (OFFS.loading) return OFFS.loading;
+    if (!window.ybGl) return Promise.reject(new Error('no storage'));
+    OFFS.loading = window.ybGl.get('offs-data').then(function (b) {
+      if (!b) throw new Error('offline search not downloaded');
+      return b.text ? b.text() : Promise.resolve(String(b));
+    }).then(function (txt) {
+      var rows = [], lines = txt.split('\n'), i;
+      for (i = 0; i < lines.length; i++) {
+        var f = lines[i].split('\t');
+        if (f.length < 5) continue;
+        var n = offNorm(f[1]);
+        if (!n) continue;
+        rows.push({ name: f[1], cat: f[2], lat: parseFloat(f[3]), lon: parseFloat(f[4]), n: n, w: n.split(' ') });
+      }
+      if (rows.length < 1000) throw new Error('search file incomplete');
+      OFFS.rows = rows;
+      return rows;
+    }).catch(function (e) { OFFS.loading = null; throw e; });
+    return OFFS.loading;
+  }
+  function offSearch(text) {
+    return offsLoad().then(function (rows) {
+      var q = offNorm(text), toks = q.split(' ').filter(function (t) { return t && !/^\d+$/.test(t); });   // house numbers are not in the file
+      if (!toks.length) return [];
+      var qq = toks.join(' '), c = lastLatLng || map.getCenter(), out = [], i, j, k;
+      for (i = 0; i < rows.length; i++) {
+        var r = rows[i], ok = true;
+        for (j = 0; j < toks.length && ok; j++) {
+          var hit = false;
+          for (k = 0; k < r.w.length; k++) if (r.w[k].indexOf(toks[j]) === 0) { hit = true; break; }
+          if (!hit && toks[j].length >= 4 && r.n.indexOf(toks[j]) >= 0) hit = true;
+          ok = hit;
+        }
+        if (ok) out.push({ r: r, d: distM(c.lat, c.lng, r.lat, r.lon), p: r.n.indexOf(qq) === 0 ? 0 : 1 });
+      }
+      out.sort(function (x, y) { return x.p - y.p || x.d - y.d; });
+      var seen = {}, uniq = [];   // one row per name and kind (streets are stored in pieces): the nearest
+      for (i = 0; i < out.length && uniq.length < 8; i++) {
+        var kk = out[i].r.n + '|' + out[i].r.cat;
+        if (!seen[kk]) { seen[kk] = 1; uniq.push(out[i]); }
+      }
+      return uniq.map(function (o) {
+        return { display_name: o.r.name + ', ' + o.r.cat, lat: o.r.lat, lon: o.r.lon, _dist: curFix() ? o.d : null, _offline: true };
+      });
+    });
+  }
+  // shows the offline answer; orElse runs when nothing is downloaded or nothing matches
+  function offlineSearchShow(text, onPick, orElse) {
+    var alive = newSearch();
+    return offSearch(text).then(function (list) {
+      if (!alive()) return;
+      if (!list.length) { if (orElse) orElse(); else resultsEl.innerHTML = '<div class="msg">No places found offline</div>'; return; }
+      showResults(list, onPick);
+      if (!resultsEl.querySelector('.res')) return;   // auto-picked: no list on screen
+      var n = document.createElement('div');
+      n.className = 'msg';
+      n.textContent = 'Offline search: streets and places saved on this phone (no signal)';
+      resultsEl.insertBefore(n, resultsEl.firstChild);
+    }, function () { if (alive() && orElse) orElse(); });
   }
 
   // v82: 3D map download. Files come from the app's web site and are kept in the phone (IndexedDB), so the map then works offline.
@@ -1799,8 +1889,8 @@
       '</div>' +
       '<div class="srow" style="margin-top:8px"><button id="gl3d" type="button" class="btn2">' + (GL ? '🧭 3D map is ON. Back to classic map' : '🧭 Turn on 3D map (downloads 30 MB once)') + '</button></div>' +
       '<p id="gl3dmsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400">' + (window.YB_GL_FAIL ? '3D map could not start (' + esc(String(window.YB_GL_FAIL)) + '), using classic map.' : 'Tilted dark map that works without signal. Cape Town area only.') + '</p>' +
-      '<div class="srow" style="margin-top:8px"><button id="offr" type="button" class="btn2">🚗 Offline routing ▸</button></div>' +
-      '<p id="offrmsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400">Routes without signal in the Cape Town area, no live traffic. Road data © OpenStreetMap contributors.</p>' +
+      '<div class="srow" style="margin-top:8px"><button id="offr" type="button" class="btn2">🚗 Offline routing and search ▸</button></div>' +
+      '<p id="offrmsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400">Routes and place search without signal in the Cape Town area, no live traffic. No house numbers. Map data © OpenStreetMap contributors.</p>' +
       '<div class="srow" style="margin-top:8px"><button id="refresh" type="button" class="btn2">🔄 Refresh app (get latest version)</button></div>' +
       '</div><details class="adv"><summary>Advanced: quicker route check, version info</summary>' +
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">' + trafficCheckText() + '</p>' +
@@ -1869,17 +1959,17 @@
     });
     (function () {
       var ob = document.getElementById('offr'), om = document.getElementById('offrmsg');
-      var label = function (on) { ob.textContent = on ? '🚗 Offline routing is ON. Remove it' : '🚗 Turn on offline routing (downloads 7 MB once)'; };
+      var label = function (on) { ob.textContent = on ? '🚗 Offline routing is ON. Remove it' : '🚗 Turn on offline routing (downloads 8 MB once)'; };
       if (!window.ybGl) { om.textContent = 'Not supported on this phone.'; ob.disabled = true; return; }
-      window.ybGl.get('offr-ready').then(function (r) { label(!!r); }, function () { label(false); });
+      Promise.all([window.ybGl.get('offr-ready'), window.ybGl.get('offs-data')]).then(function (r) { label(!!(r[0] && r[1])); }, function () { label(false); });
       ob.addEventListener('click', function () {
         ob.disabled = true;
-        window.ybGl.get('offr-ready').then(function (r) {
-          if (r) {
-            OFFR.r = null; OFFR.loading = null;
-            return Promise.all([window.ybGl.del('offr-ready'), window.ybGl.del('offr-graph'), window.ybGl.del('offr-js')]).then(function () { om.textContent = 'Offline routing removed.'; label(false); });
+        Promise.all([window.ybGl.get('offr-ready'), window.ybGl.get('offs-data')]).then(function (r) {
+          if (r[0] && r[1]) {
+            OFFR.r = null; OFFR.loading = null; OFFS.rows = null; OFFS.loading = null;
+            return Promise.all([window.ybGl.del('offr-ready'), window.ybGl.del('offr-graph'), window.ybGl.del('offr-js'), window.ybGl.del('offs-data')]).then(function () { om.textContent = 'Offline routing and search removed.'; label(false); });
           }
-          return offDownload(function (t) { om.textContent = t; }).then(function () { om.textContent = 'Done. Routes now work without signal in the Cape Town area.'; label(true); });
+          return offDownload(function (t) { om.textContent = t; }).then(function () { om.textContent = 'Done. Routes and place search now work without signal in the Cape Town area.'; label(true); });
         }).then(function () { ob.disabled = false; }, function (e) { ob.disabled = false; om.textContent = 'Failed (' + esc(String(e && e.message || e)) + '). Check signal and try again.'; });
       });
     })();
