@@ -951,6 +951,13 @@
         dist.textContent = fmtDist(r._dist);
         d.appendChild(dist);
       }
+      var info = document.createElement('button');   // v81: place page (the row itself still picks the place, as before)
+      info.type = 'button'; info.className = 'res-info'; info.textContent = 'ⓘ'; info.setAttribute('aria-label', 'Place details');
+      info.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        showPlace(r, function () { resultsEl.innerHTML = ''; onPick(r); }, function () { showResults(list, onPick); });
+      });
+      d.appendChild(info);
       d.addEventListener('click', function () {
         resultsEl.innerHTML = '';
         onPick(r);
@@ -1097,7 +1104,7 @@
     var alive = newSearch();
     function call(withRadius) {
       var url = 'https://api.tomtom.com/search/2/search/' + encodeURIComponent(text) +
-                '.json?key=' + encodeURIComponent(key) + '&limit=10&language=en-GB';
+                '.json?key=' + encodeURIComponent(key) + '&limit=10&language=en-GB&openingHours=nextSevenDays';
       if (idx) url += '&idxSet=' + idx;
       if (lastLatLng) {
         url += '&lat=' + lastLatLng.lat + '&lon=' + lastLatLng.lng;
@@ -1121,6 +1128,7 @@
           return {
             display_name: name ? name + ', ' + addr : addr,
             lat: r.position.lat, lon: r.position.lon,
+            _poi: r.poi || null,
             _dist: curFix() ? distM(lastLatLng.lat, lastLatLng.lng, r.position.lat, r.position.lon) : null
           };
         });
@@ -1716,6 +1724,121 @@
     document.getElementById('pin-x').addEventListener('click', function () { closePin(true); });
   });
   toEl.addEventListener('input', function () { closePin(false); });
+
+  // ---------- v81: place page ----------
+  // The ⓘ on a search result, or a tap on the map (stopped, or no route running; needs the TomTom key), shows the place:
+  // name, address, kind, open or closed now and today's hours (TomTom `openingHours=nextSevenDays`), phone, website,
+  // distance, 🧭 Use / ⭐ Save / ✕. Rows without TomTom details (OpenStreetMap results) show name and address only.
+  var placeMk = null, placeWasEditing = false;
+  function closePlace() { if (placeMk) { map.removeLayer(placeMk); placeMk = null; } }
+  function dismissPlace() {                           // moving off, or the panel is stale: drop pin + panel, put the bar back
+    var p = resultsEl.querySelector('.place-panel');
+    if (!p && !placeMk) return;
+    closePlace();
+    if (p) { resultsEl.innerHTML = ''; editingTrip = placeWasEditing; syncBarMode(); }
+  }
+  function hoursLine(poi) {
+    var tr = poi && poi.openingHours && poi.openingHours.timeRanges;
+    if (!tr || !tr.length) return '';
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    function day(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+    function hhmm(t) { return pad(t.hour) + ':' + pad(t.minute); }
+    function stamp(t) { return t.date + 'T' + hhmm(t); }                 // sortable, local to the place
+    var now = new Date(), nowS = day(now) + 'T' + pad(now.getHours()) + ':' + pad(now.getMinutes());
+    var rs = tr.filter(function (x) { return x.startTime && x.endTime; })
+               .map(function (x) { return { s: stamp(x.startTime), e: stamp(x.endTime), st: x.startTime, et: x.endTime }; })
+               .sort(function (a, b) { return a.s < b.s ? -1 : a.s > b.s ? 1 : 0; });
+    var merged = [];
+    rs.forEach(function (x) {                                            // join ranges that touch (24 hours, past midnight)
+      var last = merged[merged.length - 1];
+      if (last && x.s <= last.e) { if (x.e > last.e) { last.e = x.e; last.et = x.et; } }
+      else merged.push({ s: x.s, e: x.e, st: x.st, et: x.et });
+    });
+    var open = merged.filter(function (x) { return nowS >= x.s && nowS < x.e; })[0];
+    if (open) {
+      var span = (new Date(open.e + ':00') - now) / 3600000;
+      return span > 24 * 6 ? '🟢 Open 24 hours' : '🟢 Open until ' + hhmm(open.et);
+    }
+    var next = merged.filter(function (x) { return x.s > nowS; })[0];
+    if (!next) return '🔴 Closed today';
+    return next.st.date === day(now) ? '🔴 Closed, opens ' + hhmm(next.st) : '🔴 Closed, opens ' + next.st.date.slice(5) + ' ' + hhmm(next.st);
+  }
+  function showPlace(r, onUse, onBack) {
+    var poi = r._poi || null;
+    var parts = String(r.display_name).split(',');
+    var cat = poi && poi.categories && poi.categories[0] ? String(poi.categories[0]).replace(/_/g, ' ') : '';
+    var hrs = hoursLine(poi);
+    var phone = poi && poi.phone ? String(poi.phone) : '';
+    var web = poi && poi.url ? String(poi.url) : '';
+    if (web && !/^https?:\/\//i.test(web)) web = 'https://' + web;
+    if (!/^https?:\/\/[^\s"'<>]+$/i.test(web)) web = '';
+    if (!/^[+0-9 ()-]+$/.test(phone)) phone = '';
+    if (!placeMk) placeWasEditing = editingTrip;
+    closePlace();
+    placeMk = L.marker([r.lat, r.lon], { icon: pinIcon, interactive: false, keyboard: false }).addTo(map);
+    if (!routePts || !routePts.length) map.panTo([r.lat, r.lon]);
+    editingTrip = true; syncBarMode();
+    resultsEl.innerHTML = '';
+    var box = document.createElement('div');
+    box.className = 'namer pin-panel place-panel';
+    box.innerHTML =
+      '<p class="state" style="font-size:17px;font-weight:700;margin:0">' + esc(parts[0]) + '</p>' +
+      '<p class="state" style="margin:2px 0">' + esc(parts.slice(1).join(',').trim()) + '</p>' +
+      (cat ? '<p class="state" style="margin:2px 0;text-transform:capitalize">' + esc(cat) + '</p>' : '') +
+      (hrs ? '<p class="state" style="margin:2px 0;font-weight:700">' + esc(hrs) + '</p>' : '') +
+      (r._dist != null ? '<p class="state" style="margin:2px 0">' + esc(fmtDist(r._dist)) + ' away</p>' : '') +
+      (phone ? '<p class="state" style="margin:2px 0">📞 <a href="tel:' + esc(phone.replace(/[^+0-9]/g, '')) + '">' + esc(phone) + '</a></p>' : '') +
+      (web ? '<p class="state" style="margin:2px 0">🌐 <a href="' + esc(web) + '" target="_blank" rel="noopener">' + esc(web.replace(/^https?:\/\/(www\.)?/i, '').slice(0, 40)) + '</a></p>' : '') +
+      '<div class="srow pin-acts"><button id="pl-use" type="button">🧭 Go here</button>' +
+      '<button id="pl-save" type="button">⭐ Save place</button>' +
+      '<button id="pl-x" type="button" class="btn2" aria-label="Close">✕</button></div>';
+    resultsEl.appendChild(box);
+    function leave() { closePlace(); if (onBack) { onBack(); return; } resultsEl.innerHTML = ''; editingTrip = placeWasEditing; syncBarMode(); }
+    document.getElementById('pl-use').addEventListener('click', function () { closePlace(); onUse(); });
+    document.getElementById('pl-save').addEventListener('click', function () {
+      showNamePicker(r.lat, r.lon, parts[0], function () { leave(); });
+    });
+    document.getElementById('pl-x').addEventListener('click', leave);
+  }
+  var tapSeq = 0, tapBusy = false;
+  map.on('click', function (e) {
+    var key = getKey();
+    if (!key || pinMarker || tapBusy) return;
+    if (routePts && routePts.length && !isStopped()) return;       // never while driving
+    if (resultsEl.querySelector('.namer:not(.place-panel)') || (pendingMark && pendingMark.parentNode === resultsEl)) return;   // keep what is open
+    var at = e.latlng, seq = ++tapSeq;
+    tapBusy = true;
+    function useHere(r) { return function () { toPt = r._poi ? { lat: r.lat, lng: r.lon } : at; toEl.value = String(r.display_name).split(',')[0]; go(); }; }
+    fetchJson('https://api.tomtom.com/search/2/nearbySearch/.json?key=' + encodeURIComponent(key) + '&lat=' + at.lat.toFixed(6) +
+              '&lon=' + at.lng.toFixed(6) + '&radius=40&limit=3&language=en-GB&openingHours=nextSevenDays', 8000)
+      .then(function (d) {
+        var best = null, bd = 1e9;
+        ((d && d.results) || []).forEach(function (x) {
+          if (!x.position) return;
+          var dd = distM(at.lat, at.lng, x.position.lat, x.position.lon);
+          if (dd < bd) { bd = dd; best = x; }
+        });
+        if (best) {
+          var addr = (best.address && best.address.freeformAddress) || '';
+          var name = (best.poi && best.poi.name) || addr;
+          return { display_name: (best.poi && best.poi.name) ? name + ', ' + addr : addr, lat: best.position.lat, lon: best.position.lon, _poi: best.poi || null };
+        }
+        return fetchJson('https://api.tomtom.com/search/2/reverseGeocode/' + at.lat.toFixed(6) + ',' + at.lng.toFixed(6) +
+                         '.json?key=' + encodeURIComponent(key) + '&radius=60&language=en-GB', 8000).then(function (g) {
+          var a = g && g.addresses && g.addresses[0];
+          if (!a) return null;
+          return { display_name: (a.address && a.address.freeformAddress) || 'Dropped pin', lat: at.lat, lon: at.lng, _poi: null };
+        });
+      })
+      .then(function (r) {
+        tapBusy = false;
+        if (seq !== tapSeq || !r) return;
+        if (routePts && routePts.length && !isStopped()) return;   // pulled away while it loaded
+        if (curFix()) r._dist = distM(lastLatLng.lat, lastLatLng.lng, r.lat, r.lon);
+        showPlace(r, useHere(r), null);
+      })
+      .catch(function () { tapBusy = false; });
+  });
 
   // ---------- v71: drop-off on the route (no detour) ----------
   // Long-press a spot on the road ahead -> "Drop-off here". It is NOT a stop: the route is not changed, nothing reroutes.
@@ -3577,6 +3700,7 @@
     trafficRefresh(c.latitude, c.longitude);
     navUpdate(c.latitude, c.longitude);
     dropTick(c.latitude, c.longitude);
+    if (routePts && routePts.length && lastKmh != null && lastKmh >= 5) dismissPlace();
     drawNames();
     placeWarn();
   }

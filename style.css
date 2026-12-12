@@ -420,3 +420,5 @@ html, body { background: #e8eaed; }
 }
 
 @media (max-width: 380px) { .bar .trip button { width: 42px; height: 42px; } }   /* v79: keeps the v78 narrow-phone size after the block above */
+.res-info { flex: none; margin-left: 8px; background: none; border: 0; color: #60a5fa; font-size: 22px; line-height: 1; padding: 6px 4px; min-width: 40px; min-height: 40px; }
+.place-panel a { color: #60a5fa; }
