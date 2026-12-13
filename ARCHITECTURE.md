@@ -148,8 +148,14 @@ Not in any repo: the source exists only as `YB-Maps-Android-source-vNN.zip` that
 - Road data (c) OpenStreetMap contributors (ODbL): the credit is shown in Settings.
 
 ## v84: offline place search
-- `gl/ct.search.gz` (about 0.5 MB, tab-separated `S|O, name, category, lat, lon`; ~44,500 rows: street segments bucketed per 0.012 degree cell plus named places) built by `mks.py` from the BBBike Cape Town extract (OpenStreetMap). Hosted on Pages, downloaded together with offline routing (`offDownload`), stored in IndexedDB key `offs-data`.
+- `gl/ct.search.gz` (about 0.5 MB, tab-separated `S|O, name, category, lat, lon`; ~44,500 rows: street segments bucketed per 0.012 degree cell plus named places) built by `mks.py` from the BBBike Cape Town extract (OpenStreetMap). Hosted on Pages, downloaded together with offline routing (`offDownload`), stored in IndexedDB key `offs2`.
 - app.js block "v84: offline place search": `offsLoad` (parses to memory on first use), `offSearch(text)` (accent-stripped token prefix match, house numbers ignored, ranked by prefix then distance from `lastLatLng`), `offlineSearchShow`.
 - Hooks: `search()` goes offline first when `navigator.onLine === false`; the `osmSearch` failure branch falls back to it before "Search failed".
 - Settings button now "Offline routing and search"; Remove deletes all four keys.
 - No house numbers, no phone or hours. sw.js `yb-maps-v84`; OTA seq 51.
+
+## v85: category search
+- app.js block "v85: category search": `CATWORDS`/`catOf`/`catSearch`. With a TomTom key and a fix, a lone category word (atm, petrol, pharmacy, hospital, restaurant) runs TomTom `poiSearch` with `categorySet` (7397, 7311, 7326, 7321, 7315; ids not verified live), nearest first, falls back to `tomtom()`. Hooked in `search()` after the Google-link check, only when `!idx`.
+- `showResults` adds an Open/Closed tag from `hoursLine(r._poi)`.
+- Offline search matches the category word too (not for streets) and dedupes places by name+category+position; unnamed ATM/fuel/pharmacy nodes now named by operator/brand/label in `mks.py`. IndexedDB key renamed `offs2` so v84 users re-download the new 0.55 MB file.
+- sw.js `yb-maps-v85`; OTA seq 52.
