@@ -599,3 +599,10 @@ html, body {
 .stop-row .stopnum { width: 28px; height: 28px; font-size: 14px; }
 .res-info { flex: none; margin-left: 8px; background: none; border: 0; color: #60a5fa; font-size: 22px; line-height: 1; padding: 6px 4px; min-width: 40px; min-height: 40px; }
 .place-panel a { color: #60a5fa; }
+
+/* v88: Bookmarks window (opened from Settings) */
+.favwin { position: fixed; inset: 0; z-index: 2000; background: #fff; overflow-y: auto; padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px calc(env(safe-area-inset-bottom, 0px) + 24px); box-sizing: border-box; }
+.favhead { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 700; color: #0f172a; margin: 4px 0 14px; }
+.favhead button { width: 44px; height: 44px; border: 0; border-radius: 50%; background: #f1f5f9; color: #0f172a; display: flex; align-items: center; justify-content: center; }
+.favhead .ic { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.favwin { pointer-events: auto; }

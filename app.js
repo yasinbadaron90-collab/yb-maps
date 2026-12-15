@@ -1630,7 +1630,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v88', YB_WEB_SEQ = 55;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v89', YB_WEB_SEQ = 56;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1925,8 +1925,8 @@
     return chain.then(function () { return G.put('ready', String(Date.now())); });
   }
 
-  // v87: Settings > Saved places (go, rename, remove, save where I am) and Drive log (share, copy, clear)
-  function wireFavsAndLog() {
+  // v87: Settings > Saved places (go, rename, remove, save where I am) and Drive log (share, copy, clear). v88: the places moved into a Bookmarks window
+  function wireFavs(closeWin) {
     var list = document.getElementById('favlist'), msg = document.getElementById('favmsg');
     function say(t) { if (msg) msg.textContent = t || ''; }
     function render() {
@@ -1937,7 +1937,7 @@
         var row = document.createElement('div'); row.className = 'srow'; if (i) row.style.marginTop = '8px';
         var go1 = document.createElement('button'); go1.type = 'button'; go1.className = 'btn2'; go1.textContent = '⭐ ' + p.name;
         go1.addEventListener('click', function () {
-          resultsEl.classList.remove('full', 'drag'); resultsEl.style.transform = ''; resultsEl.innerHTML = '';
+          closeWin(); resultsEl.classList.remove('full', 'drag'); resultsEl.style.transform = ''; resultsEl.innerHTML = '';
           toPt = L.latLng(p.lat, p.lon); toEl.value = p.name; go();
         });
         var ren = document.createElement('button'); ren.type = 'button'; ren.textContent = '✎'; ren.setAttribute('aria-label', 'Rename ' + p.name);
@@ -1977,6 +1977,25 @@
       var at = curFix(); if (!at) { say('No GPS fix yet. Wait for the GPS, then try again.'); return; }
       savePlace(n, at.lat, at.lng); nm.value = ''; nw.classList.add('hidden'); say('Saved “' + n + '” here.'); render();
     });
+  }
+  // v88: Bookmarks is its own window (full screen) opened from Settings; the saved places live in there
+  function openBookmarks() {
+    if (document.getElementById('favwin')) return;
+    var w = document.createElement('div'); w.id = 'favwin'; w.className = 'favwin';
+    w.innerHTML = '<div class="favhead"><button id="favback" type="button" aria-label="Back to Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><span>Bookmarks</span></div>' +
+      '<div class="settings"><div class="grp"><div id="favlist"></div></div>' +
+      '<div class="grp" style="margin-top:12px"><div class="srow"><button id="favadd" type="button" class="btn2">\u2B50 Save where I am now</button></div>' +
+      '<div id="favnew" class="hidden"><div class="srow"><input id="favname" type="text" placeholder="Name, e.g. Home" autocomplete="off"><button id="favsave" type="button">Save</button></div></div></div>' +
+      '<p id="favmsg" class="state" style="margin-top:8px;font-size:13px;font-weight:400"></p></div>';
+    (document.getElementById('bar') || document.body).appendChild(w);   // inside #bar so the Settings button styles (.bar .settings ...) apply
+    function close() {
+      if (w.parentNode) w.parentNode.removeChild(w);
+      var b = document.getElementById('bookmarks'); if (b) b.textContent = '\u2B50 Bookmarks (' + getPlaces().length + ') \u25B8';
+    }
+    document.getElementById('favback').addEventListener('click', close);
+    wireFavs(close);
+  }
+  function wireLog() {
     // drive log (Android app only)
     if (!document.getElementById('logshare')) return;
     var lm = document.getElementById('logmsg'), box = document.getElementById('logbox');
@@ -2034,10 +2053,7 @@
         (cartoKey() ? '<div class="srow" style="margin-top:8px"><button id="styleoff" type="button" class="btn2">Back to standard map</button></div>' : '') +
       '</div>' +
       '</div><div class="sec">Map data</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
-      '</div><div class="sec">Saved places</div><div class="grp"><div id="favlist"></div>' +
-      '<div class="srow" style="margin-top:8px"><button id="favadd" type="button" class="btn2">\u2B50 Save where I am now</button></div>' +
-      '<div id="favnew" class="hidden"><div class="srow" style="margin-top:8px"><input id="favname" type="text" placeholder="Name, e.g. Home" autocomplete="off"><button id="favsave" type="button">Save</button></div></div>' +
-      '<p id="favmsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400"></p>' +
+      '</div><div class="sec">Places</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="bookmarks" type="button" class="btn2">\u2B50 Bookmarks (' + getPlaces().length + ') \u25B8</button></div>' +
       '</div>' + (window.__ybOta ? '<div class="sec">Drive log</div><div class="grp">' +
       '<div class="srow"><button id="logshare" type="button" class="btn2">\uD83D\uDCE4 Share log</button></div>' +
       '<div class="srow"><button id="logcopy" type="button" class="btn2">\uD83D\uDCCB Copy log</button><button id="logclear" type="button" class="btn2">Clear</button></div>' +
@@ -2062,7 +2078,8 @@
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 79' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
-    wireFavsAndLog();
+    wireLog();
+    document.getElementById('bookmarks').addEventListener('click', openBookmarks);
     // v25: Settings is a bottom sheet: drag the handle/title down to close, up to fill the screen; also pull down from the top of the list, or swipe up from the very bottom edge
     (function () {
       var sh = box.querySelector('.sethead'), sheet = resultsEl, y0 = null, dy = 0, t0 = 0, mode = '';
