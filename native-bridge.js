@@ -341,6 +341,28 @@
   };
   try { Object.defineProperty(navigator, 'geolocation', { value: geo, configurable: true }); } catch (e) {}
 
+  // v86: the page can rest the GPS service (arrived, screen off) and wake it again. Resting stops the service, which removes the
+  // notification and stops all fixes; start() brings it back (the page is visible then, so Android allows it).
+  var gpsRested = false;
+  window.__ybGps = {
+    stop: function () {
+      if (mode !== 'native' || gpsRested) return;
+      gpsRested = true; clearTimeout(errTimer);
+      dbg('GPS service resting (arrived, screen off)');
+      P.stop().catch(function () {});
+    },
+    start: function () {
+      if (!gpsRested) return;
+      gpsRested = false; lastFixAt = Date.now(); lastSent = '';
+      dbg('GPS service waking');
+      P.start().then(function () { lastFixAt = Date.now(); armErr(); later(); }).catch(function () {
+        if (document.hidden) { gpsRested = true; dbg('GPS wake refused in the background, will retry when visible'); return; }   // Android 12+: no foreground start from the background
+        mode = 'web';
+        Object.keys(watchers).forEach(function (k) { toWeb(watchers[k]); });
+      });
+    }
+  };
+
   function startService() {
     P.start().then(function () { mode = 'native'; lastFixAt = Date.now(); armErr(); }).catch(function () {
       mode = 'web';     // location refused: fall back to the plain browser GPS (stops with the screen)
@@ -354,6 +376,7 @@
   function text(id) { var el = document.getElementById(id); return el ? (el.textContent || '').trim() : ''; }
   function push() {
     timer = null;
+    if (gpsRested) return;
     var nav = document.getElementById('nav');
     var title = 'YB Maps', body = 'Navigation is running';
     if (nav && !nav.classList.contains('hidden')) {

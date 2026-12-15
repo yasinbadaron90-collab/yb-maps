@@ -356,6 +356,14 @@
   var ttLimit = null;               // {lat, lon, way, val} last answer (val null = TomTom doesn't know either)
   var ttBusy = false, ttLastTry = 0, ttFails = 0;
   var TT_REUSE_M = 300;             // an answer holds for this far along the same OSM road
+  var TT_REUSE_NOWAY_M = 250, TT_DAY_MAX = 700, TT_BUDGET_KEY = 'yb-maps-ttcalls';   // v86: no OSM road known: kept 250 m while heading holds; at most 700 calls a day
+  function ttBudget(count) {
+    var t = new Date(), ds = t.getFullYear() + '-' + (t.getMonth() + 1) + '-' + t.getDate();
+    var b = lsGet(TT_BUDGET_KEY, null);
+    if (!b || b.d !== ds) b = { d: ds, n: 0 };
+    if (count) { b.n++; lsSet(TT_BUDGET_KEY, b); }
+    return b.n < TT_DAY_MAX;
+  }
   function parseTtLimit(s) {
     var m = String(s || '').match(/^([\d.]+)\s*(MPH|KPH)?/i);
     if (!m) return null;
@@ -367,11 +375,15 @@
   function ttFallback(lat, lon, moving, wayId) {
     var key = getKey();
     if (!key) return null;
-    var near = ttLimit && ttLimit.way === wayId && distM(ttLimit.lat, ttLimit.lon, lat, lon) < (wayId == null ? 120 : TT_REUSE_M);
+    var near = ttLimit && ttLimit.way === wayId && distM(ttLimit.lat, ttLimit.lon, lat, lon) < (wayId == null ? TT_REUSE_NOWAY_M : TT_REUSE_M) &&
+      (wayId != null || !moving || ttLimit.hd == null || angDiff(ttLimit.hd, heading) < 35);   // v86: no road id: same answer only while the heading holds
     if (near) return ttLimit.val;
     var wait = Math.min(60000, 5000 * Math.pow(2, ttFails));
     if (!ttBusy && Date.now() - ttLastTry > wait) {
+      if (!ttBudget(false)) return null;     // v86: the day's share is used up: legal default instead
+      ttBudget(true);
       ttBusy = true; ttLastTry = Date.now();
+      var hd0 = moving ? heading : null;       // the heading the question is asked at
       var url = 'https://api.tomtom.com/search/2/reverseGeocode/' + lat.toFixed(6) + ',' + lon.toFixed(6) +
         '.json?key=' + encodeURIComponent(key) + '&returnSpeedLimit=true&radius=30' +
         (moving ? '&heading=' + Math.round(heading) : '');
@@ -379,7 +391,7 @@
         .then(function (d) {
           ttFails = 0;
           var ad = d && d.addresses && d.addresses[0] && d.addresses[0].address;
-          ttLimit = { lat: lat, lon: lon, way: wayId, val: ad ? parseTtLimit(ad.speedLimit) : null };
+          ttLimit = { lat: lat, lon: lon, way: wayId, hd: hd0, val: ad ? parseTtLimit(ad.speedLimit) : null };
           if (gpsStatus) return;       // GPS lost while we waited: leave the sign on "?"
           var at = lastLatLng || { lat: lat, lng: lon };
           if (roadsHere(at.lat, at.lng)) pickLimit(at.lat, at.lng, moving);
@@ -474,13 +486,20 @@
     var off = limitCache ? distM(limitCache.lat, limitCache.lon, lat, lon) : Infinity;
     if (limitCache && off < 450) pickLimit(lat, lon, moving);
     else if (limitCache ? off >= 480 : limitFails > 0) {          // road list stale, or OSM servers failing: TomTom or "?"
-      var tv = ttFallback(lat, lon, moving, undefined);
+      var ol = offLimit(lat, lon, moving);      // v86: the saved offline roads, when downloaded
       curWay = null;
-      showStreet(null);                   // no road list for here: show no name rather than an old one
-      if (tv !== undefined) {
-        limitGuess = false; showLimit(tv);
-      } else if (!(ttLimit && ttLimit.way === undefined && distM(ttLimit.lat, ttLimit.lon, lat, lon) < 300)) {
-        limitGuess = false; showLimit(null);             // waiting, and nothing recent to go on
+      showStreet(ol && ol.name ? ol.name : null);     // no road list for here: show no name rather than an old one
+      if (ol && ol.val != null) {                     // a real tagged limit from the saved roads: no TomTom call
+        limitGuess = false; showLimit(ol.val);
+      } else {
+        var tv = ttFallback(lat, lon, moving, undefined);
+        if (tv === null && ol && ol.cls) {            // TomTom answered "nothing" (or is off): the legal default of that road type
+          limitGuess = true; showLimit(ol.cls, true);
+        } else if (tv !== undefined) {
+          limitGuess = false; showLimit(tv);
+        } else if (!(ttLimit && ttLimit.way === undefined && distM(ttLimit.lat, ttLimit.lon, lat, lon) < 300)) {
+          limitGuess = false; showLimit(null);        // waiting, and nothing recent to go on
+        }
       }
     }
     var wait = Math.min(30000, LIMIT_MIN_INTERVAL_MS * Math.pow(2, limitFails));
@@ -1610,7 +1629,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v85', YB_WEB_SEQ = 52;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v86', YB_WEB_SEQ = 53;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1644,7 +1663,38 @@
   }
   // v83: offline routing. A road file of Cape Town (OpenStreetMap, 7 MB download) and a small router run inside the phone.
   // Used only when TomTom and OSRM cannot be reached (no signal). It has no live traffic and no turn restrictions.
-  var OFFR = { r: null, loading: null };
+  var OFFR = { r: null, loading: null, asked: false };
+  // v86: speed limit and street name from the saved offline road file when the OSM servers are down.
+  // The file keeps one speed per road: a tagged maxspeed, or a default for the road type. A speed that differs from the
+  // default is a real tagged limit; one equal to it is unknown (null). cls = legal default of the road type (only for types with a fixed one).
+  var OFFLIM_HW = ['living_street', 'motorway', 'motorway_link', 'primary', 'primary_link', 'residential', 'road', 'secondary',
+    'secondary_link', 'service', 'tertiary', 'tertiary_link', 'trunk', 'trunk_link', 'unclassified'];
+  var OFFLIM_DEF = { motorway: 110, motorway_link: 70, trunk: 90, trunk_link: 60, primary: 70, primary_link: 50, secondary: 60, secondary_link: 45, tertiary: 50, tertiary_link: 40, unclassified: 40, residential: 40, living_street: 20, service: 20, road: 40 };
+  var OFFLIM_CLS = { motorway: 120, motorway_link: 120, residential: 60, living_street: 60, service: 60 };
+  function offEnsure() {          // load the saved road file once, in the background, if it was downloaded
+    if (OFFR.r || OFFR.loading || OFFR.asked || !window.ybGl) return;
+    OFFR.asked = true;
+    window.ybGl.get('offr-ready').then(function (v) { if (v) offLoad().catch(function () {}); }, function () {});
+  }
+  function offLimit(lat, lon, moving) {
+    var R = OFFR.r;
+    if (!R) { offEnsure(); return undefined; }
+    try {
+      if (!R.covers(lat, lon)) return undefined;
+      var s = R.snap(lat, lon);
+      if (!s || s.d > 25) return undefined;
+      if (moving) {
+        var b = R.bearingAt(s.e, s.along);
+        if (Math.min(angDiff(b, heading), angDiff(b + 180, heading)) > 50) return undefined;   // a crossing road, not ours
+      }
+      var hw = OFFLIM_HW[R.hw[s.e]], def = OFFLIM_DEF[hw], val = null;
+      if (def && R.len[s.e] >= 60 && R.time[s.e] > 0) {
+        var kmh = R.len[s.e] * 36 / R.time[s.e];
+        if (Math.abs(kmh - def) > 6) val = Math.round(kmh / 5) * 5;
+      }
+      return { name: R.name(s.e), val: val, cls: OFFLIM_CLS[hw] || null };
+    } catch (e) { return undefined; }
+  }
   function offLoad() {
     if (OFFR.r) return Promise.resolve(OFFR.r);
     if (OFFR.loading) return OFFR.loading;
@@ -1992,7 +2042,7 @@
         ob.disabled = true;
         Promise.all([window.ybGl.get('offr-ready'), window.ybGl.get('offs2')]).then(function (r) {
           if (r[0] && r[1]) {
-            OFFR.r = null; OFFR.loading = null; OFFS.rows = null; OFFS.loading = null;
+            OFFR.r = null; OFFR.loading = null; OFFR.asked = false; OFFS.rows = null; OFFS.loading = null;
             return Promise.all([window.ybGl.del('offr-ready'), window.ybGl.del('offr-graph'), window.ybGl.del('offr-js'), window.ybGl.del('offs2')]).then(function () { om.textContent = 'Offline routing and search removed.'; label(false); });
           }
           return offDownload(function (t) { om.textContent = t; }).then(function () { om.textContent = 'Done. Routes and place search now work without signal in the Cape Town area.'; label(true); });
@@ -2762,9 +2812,9 @@
     var w = SAY_WAIT_MS[kind];
     return document.hidden && (kind === 'turn' || kind === 'now' || kind === 'dest') ? w * 3 : w;
   }
-  var SAY_RANK = { now: 4, turn: 3, dest: 3, cam: 2, info: 1, route: 0 };
+  var SAY_RANK = { now: 4, start: 3.5, turn: 3, dest: 3, cam: 2, info: 1, route: 0 };   // v86: 'start' = "Route set, about N minutes", said before the first turn
   // longest wait. A camera warning has none: its function checks the camera is still ahead
-  var SAY_WAIT_MS = { now: 10000, turn: 10000, dest: 10000, cam: Infinity, info: 15000, route: 15000 };
+  var SAY_WAIT_MS = { now: 10000, start: 6000, turn: 10000, dest: 10000, cam: Infinity, info: 15000, route: 15000 };
   var sayQueue = [], sayNow = null;
   function speak(text, kind, maxWait) {   // maxWait: say it only if it can start within this many ms, else skip (it is on screen anyway)
     if (muted || !('speechSynthesis' in window)) return;
@@ -2927,7 +2977,27 @@
     return (m >= 150 ? Math.round(m / 50) * 50 : Math.round(m / 10) * 10) + ' metres';
   }
 
+  // v86: Android app only (native-bridge sets window.__ybGps). 3 minutes after the route ends, if the screen is off and no
+  // route is on and the car is not moving, the GPS service is stopped when the app is not visible (screen off or another app in front;
+  // drivelog_29: it ran 45+ minutes after arriving). It starts again when the app is opened or a route is set.
+  var gpsRestT = null;
+  function gpsRestArm() {
+    if (!window.__ybGps) return;
+    clearTimeout(gpsRestT);
+    gpsRestT = setTimeout(function chk() {
+      if (steps || routePts || routeOpts.length) return;     // a route is on, or being rebuilt
+      if (lastKmh != null && lastKmh >= 5 && Date.now() - lastFixT < 15000) { gpsRestT = setTimeout(chk, 60000); return; }   // driving: keep the voice
+      if (document.hidden) { dlog('GPS rest: stopping the GPS service'); window.__ybGps.stop(); return; }
+      gpsRestT = setTimeout(chk, 60000);
+    }, 180000);
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (!window.__ybGps) return;
+    if (document.hidden) { if (!steps && !routePts) gpsRestArm(); }
+    else { clearTimeout(gpsRestT); window.__ybGps.start(); }
+  });
   function navStart(rt, noUpdate) {
+    clearTimeout(gpsRestT); if (window.__ybGps) window.__ybGps.start();     // v86
     steps = null;
     drawNames(true);
     if (!routeFromGps || !rt.legs) { navEl.classList.add('hidden'); document.getElementById('nav-then').classList.add('hidden'); return; }
@@ -2971,11 +3041,11 @@
     drawNames(true);
     navEl.classList.add('hidden'); document.getElementById('nav-then').classList.add('hidden');
     if (arrived) {          // on arrival the message playing is left to finish; waiting route news is now old
-      sayQueue = sayQueue.filter(function (m) { return m.kind !== 'route'; });
+      sayQueue = sayQueue.filter(function (m) { return m.kind !== 'route' && m.kind !== 'start'; });
       return;
     }
     sayAgain();
-    hush(['now', 'turn', 'dest', 'route']);   // a camera warning or "stop reached" carries on
+    hush(['now', 'turn', 'dest', 'route', 'start']);   // a camera warning or "stop reached" carries on
   }
   function navRender(d) {
     var st = steps[stepIdx];
@@ -3063,6 +3133,7 @@
     offSince = 0;
     armed = false; fastReset();
     navReset(arrived === true);
+    gpsRestArm();     // v86
     tripEl.classList.add('hidden');
     if (!keepResults) resultsEl.innerHTML = '';
     if (!keepTraffic) { editingTrip = false; syncBarMode(); updateTrafficUi(); applyRotation(); }
@@ -3328,7 +3399,7 @@
     var why = rt.tsec ? '' : (rt.offline ? ' (offline roads, no signal)' : !getKey() ? ' (no TomTom key saved)' : (ttRouteErr ? ' (' + ttRouteErr + ')' : ''));   // v66: say why there is no live traffic
     flash(words + why + (routeViaS.length ? '. With stops: no automatic quicker route' : ''), false, 6000);
     // v65: "Route set" is background news: skipped if a turn instruction or "Stop reached" (drive log: heard 5-8 s late, 3 times at one stop) holds it up
-    if (Date.now() - stopSaidAt > 15000) speak(function () { return routeOpts[0] === rt ? words : null; }, 'info', 3000);   // also skipped if the route is gone
+    if (Date.now() - stopSaidAt > 15000) speak(function () { return routeOpts[0] === rt ? words : null; }, 'start', 6000);   // also skipped if the route is gone
   }
 
   // mode: 'new' (fit map), 'reroute', 'faster' (quicker way), 'blocked' (road closed on the route)
