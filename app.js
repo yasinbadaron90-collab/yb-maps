@@ -340,6 +340,11 @@
               var waitS = Math.min(60, 15 * Math.pow(2, ovDownN - 1));   // v80
               ovDownUntil = Date.now() + waitS * 1000;
               dlog('every OSM data server failed (' + ovDownN + ' in a row): none asked for ' + waitS + ' s');
+              // v90: say once (at most every 15 min) why limits and cameras may be missing
+              if (ovDownN >= 3 && Date.now() - (window.__ybBusyAt || 0) > 900000) {
+                window.__ybBusyAt = Date.now();
+                try { flash('Map data servers are busy: speed limits use saved roads or TomTom, cameras may be missing', true, 7000); } catch (e) { }
+              }
             }
             reject(new Error('OSM data servers busy'));
           }
@@ -1630,7 +1635,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v89', YB_WEB_SEQ = 56;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v90', YB_WEB_SEQ = 57;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -2786,6 +2791,7 @@
       var j = kv.indexOf('='); if (j < 1) return;
       try { pr[kv.slice(0, j)] = decodeURIComponent(kv.slice(j + 1).replace(/\+/g, ' ')); } catch (e) { }
     });
+    if (pr.dest) { destLink(String(pr.dest).replace(/[<>]/g, '').trim().slice(0, 120)); return; }   // v90: from the Dashboard Lift quote: only a place name
     var want = String(pr.stops || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
     var toName = String(pr.to || '').trim();
     if (!want.length || !toName) { flash('That trip link is incomplete', true, 4000); return; }
@@ -2825,10 +2831,20 @@
     })(30);
   }
   var tripTok = 0;
+  // v90: ybmaps://trip?dest=Canal+Walk (or <page>?dest=...): fills To with that text and searches it; you pick the result, the route is
+  // only previewed, Start stays yours. Nothing is saved and no money data is in the link.
+  function destLink(text) {
+    if (!text) { flash('That link has no place', true, 4000); return; }
+    if (steps) { flash('Finish or exit the current trip first', true, 4000); return; }
+    resetStops();
+    fromPt = null; fromEl.value = MY_LOC;
+    toPt = null; toEl.value = text;
+    search(text, pickTo);
+  }
   window.ybTripLink = tripLink;
   setTimeout(function () {      // a link opened in the browser: ?kind=...&stops=...&to=...
     try {
-      if (/[?&]stops=/.test(location.search) && /[?&]to=/.test(location.search)) {
+      if (/[?&]dest=/.test(location.search) || (/[?&]stops=/.test(location.search) && /[?&]to=/.test(location.search))) {
         var u = location.href; try { history.replaceState(null, '', location.pathname); } catch (e) { }
         tripLink(u);
       }
