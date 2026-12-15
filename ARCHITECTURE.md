@@ -177,3 +177,8 @@ Not in any repo: the source exists only as `YB-Maps-Android-source-vNN.zip` that
 - drivelog_33: 6 reroutes of "off route 4 s, 56-84 m off, 0 km into the route". A new route starts on the road nearest the car, which can be 60-80 m away, so the car looked off a route it had not joined and asked for a new one that started in the same place.
 - `showRoutes` records `routeAskedAt` (where the car is when the route arrives) and sets `joinedRoute = false`; `checkRoute` sets it true once the car is within `OFF_ROUTE_M` of the route. While not joined and still within `NOJOIN_M` (150 m) of `routeAskedAt`, the plain "more than 50 m off for 4 s" rule is held. Past 150 m it works as before. The quick away/wrong-way rule is unchanged (it needs the car to have agreed with the route first).
 - Same code in the web PWA tree and the Android OTA tree. NOT tested on a phone; headless checks only that the pages load without errors.
+
+## v89: Bookmarks window (Android OTA tree only, 15 Dec 2026)
+- Settings > Places > "Bookmarks (N)" opens a full-screen window (`#favwin`, class `favwin`, z-index 2000, appended inside `#bar` so the `.bar .settings` button styles apply) with the saved places (go, rename with Cancel, remove with two taps), "Save where I am now" and a message line. Back arrow closes it and refreshes the count. Replaces the inline Saved places group of v87.
+- Code: `openBookmarks()` builds the window and calls `wireFavs(closeWin)`; `wireLog()` is the Drive log part (unchanged). Tapping a place closes the window and Settings and starts the route.
+- NOT tested on a phone; headless checks only (open, rename, delete, back, count).
