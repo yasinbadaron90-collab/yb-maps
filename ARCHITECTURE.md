@@ -197,3 +197,9 @@ Not in any repo: the source exists only as `YB-Maps-Android-source-vNN.zip` that
 
 ## v92: the 🏧 ATM chip uses the v91 ATM search (15 Dec 2026)
 - v91 skipped `atmSearch` whenever `search()` got an `idx`, and the Nearby chips (`NEARBY`, "🏧 ATM") call `search('atm', pickTo, 'POI')`, so tapping the chip still gave the old TomTom list (nearest 4.4 km). Now `idx === 'POI'` also goes to `atmSearch` for "atm" words. Typed "atm" + Go already worked through the v91 path. sw.js `yb-maps-v92`; OTA seq 59. NOT tried on a phone.
+
+## v93: ATM list from V2's own source (OpenStreetMap), replaces the v91 brand guess (15 Dec 2026)
+- `gl/ct.atm.json` (about 11 KB, 309 rows `[name, lat, lon, 'a' ATM | 'f' petrol station with ATM]`) is built by `tools/mka.py` from the BBBike Cape Town extract of 15 Dec 2026 (`CapeTown.osm.pbf`, osmium): every `amenity=atm`, plus every `amenity=fuel` with `atm=yes` or an ATM within 60 m. This is the same OSM data V2 (Organic Maps) shows as "Petrol Station - ATM". Rebuild it with the command in the script header when the extract is refreshed.
+- `atmSearch` (typed "atm"/"atms"/"cash machine(s)" and the 🏧 ATM chip, v92) now uses `atmRows()`: the list is fetched once from `GL_BASE + 'ct.atm.json'`, kept in localStorage `yb-maps-atmlist` (30 days) and works without signal after the first fetch; TomTom ATMs (7397, 10 km) are added when a key is set; same place within 60 m is listed once; nearest 12, labelled "(ATM)" or "(petrol station ATM)". The brand guess (`ATM_BRANDS`, TomTom petrol, offline fuel rows) is gone.
+- Needs the Pages site to serve `gl/ct.atm.json` (main). NOT tried on a phone.
+- sw.js `yb-maps-v93`; OTA seq 60.
