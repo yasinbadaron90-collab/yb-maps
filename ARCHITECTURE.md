@@ -188,3 +188,9 @@ Not in any repo: the source exists only as `YB-Maps-Android-source-vNN.zip` that
 - **"Map data servers are busy" message.** When `overpass()` reports the 3rd failure in a row, one red flash says speed limits use saved roads or TomTom and cameras may be missing; at most once per 15 min (`window.__ybBusyAt`).
 - sw.js `yb-maps-v90`; OTA seq 57 (`YB_WEB_VER` v90). Same code in the web tree and the Android OTA tree. NOT tried on a phone; syntax-checked only.
 - **Not done (needs more than this session had):** speed cameras in the offline road file (needs the OSM extract rebuilt with `mks.py`); Fused Location (the Android source is not in this repo); reroute and voice-priority changes (no evidence from the log to tune against without coordinates).
+
+## v91: "atm" lists petrol stations too, like V2 (15 Dec 2026)
+- Why: V2 (Organic Maps) lists "Petrol Station - ATM" entries 270 m, 540 m, 670 m away; old Maps (TomTom ATM category only) showed the nearest ATM 3.4 km away, because most forecourt ATMs are not separate TomTom ATM places.
+- `isAtmWord` / `atmSearch` (called first in `search()` for "atm", "atms", "cash machine(s)"; works with or without the TomTom key): merges TomTom ATMs (7397, 10 km), TomTom petrol stations (7311, 5 km, only big forecourt brands in `ATM_BRANDS`) and the offline file's `atm` and `fuel` rows (10 km), drops duplicates within 40 m, sorts by distance, shows 12. A petrol station is labelled "(petrol station, ATM likely)": the app cannot see the OSM `atm=yes` tag, so this is a guess by brand. Not the same data as V2.
+- Exact V2 parity needs the OSM `atm` tag on fuel stations in `gl/ct.search.gz` (rebuild with `mks.py` from the BBBike extract; this session cannot reach it) or V2's own map files. Not done.
+- sw.js `yb-maps-v91`; OTA seq 58. NOT tried on a phone.

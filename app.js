@@ -1462,6 +1462,7 @@
     autoPickFn = null;
     goAutoText = null;
     var gl = googleLink(text);
+    if (!idx && lastLatLng && isAtmWord(text)) return atmSearch(text, onPick);   // v91: ATMs incl. those at petrol stations, like the V2 app
     if (!gl && typeof navigator !== 'undefined' && navigator.onLine === false) return offlineSearchShow(text, onPick, function () { plainSearch(text, onPick, idx); });   // v84: no signal
     if (gl) return googleSearch(gl, onPick, idx);
     if (!idx && getKey() && lastLatLng && catOf(text)) return catSearch(text, onPick, getKey());   // v85
@@ -1799,6 +1800,49 @@
   // nearest first, with distance and open or closed, like Organic Maps. Anything else, or no result, searches as before.
   var CATWORDS = { atm: 7397, atms: 7397, 'cash machine': 7397, petrol: 7311, 'petrol station': 7311, fuel: 7311, pharmacy: 7326, chemist: 7326, hospital: 7321, restaurant: 7315, restaurants: 7315 };
   function catOf(text) { var k = String(text).trim().toLowerCase(); return CATWORDS.hasOwnProperty(k) ? CATWORDS[k] : 0; }
+  // v91: "atm" lists what V2 (Organic Maps) lists: stand-alone ATMs AND petrol stations, because most forecourts here have an ATM and OSM
+  // tags them that way ("Petrol Station - ATM"). TomTom's ATM category only knows stand-alone machines, so the nearest ATM looked 3+ km away.
+  // Sources, all merged and sorted by distance: TomTom ATMs (7397), TomTom petrol stations (7311) of the big brands, and the offline file
+  // (atm and fuel rows, works with no key or no signal). A petrol station is labelled "ATM likely": the app cannot see the tag itself.
+  function isAtmWord(text) { var k = String(text).trim().toLowerCase(); return k === 'atm' || k === 'atms' || k === 'cash machine' || k === 'cash machines'; }
+  var ATM_BRANDS = /shell|bp\b|engen|astron|caltex|sasol|total|puma|petroport|oryx|spar|checkers|pick n pay|woolworths/i;
+  function atmSearch(text, onPick) {
+    var alive = newSearch(), c = lastLatLng, key = getKey(), all = [];
+    function add(name, addr, lat, lon, likely, poi) {
+      var d = distM(c.lat, c.lng, lat, lon);
+      for (var i = 0; i < all.length; i++) if (distM(all[i].lat, all[i].lon, lat, lon) < 40) {   // same spot from two sources: keep the first, mark ATM if either is an ATM
+        if (!likely) { all[i]._likely = false; all[i].display_name = name + ' (ATM)' + (addr ? ', ' + addr : ''); }
+        return;
+      }
+      all.push({ display_name: name + (likely ? ' (petrol station, ATM likely)' : ' (ATM)') + (addr ? ', ' + addr : ''), lat: lat, lon: lon, _poi: poi || null, _dist: d, _likely: likely });
+    }
+    function tt(cat, radius, likely) {
+      if (!key) return Promise.resolve();
+      var url = 'https://api.tomtom.com/search/2/poiSearch/' + (likely ? 'petrol' : 'atm') + '.json?key=' + encodeURIComponent(key) +
+                '&categorySet=' + cat + '&lat=' + c.lat + '&lon=' + c.lng + '&radius=' + radius + '&limit=20&language=en-GB&openingHours=nextSevenDays';
+      return fetchJson(url, 8000).then(function (d) {
+        (d.results || []).forEach(function (r) {
+          var name = (r.poi && r.poi.name) || '', addr = (r.address && r.address.freeformAddress) || '';
+          if (likely && !ATM_BRANDS.test(name)) return;
+          add(name || 'Cash machine', addr, r.position.lat, r.position.lon, likely, r.poi);
+        });
+      }).catch(function () { });
+    }
+    var off = offsLoad().then(function (rows) {
+      rows.forEach(function (r) {
+        if (r.cat !== 'atm' && r.cat !== 'fuel') return;
+        if (distM(c.lat, c.lng, r.lat, r.lon) > 10000) return;
+        if (r.cat === 'fuel' && !ATM_BRANDS.test(r.name)) return;
+        add(r.name, '', r.lat, r.lon, r.cat === 'fuel', null);
+      });
+    }).catch(function () { });
+    Promise.all([tt(7397, 10000, false), tt(7311, 5000, true), off]).then(function () {
+      if (!alive()) return;
+      if (!all.length) { if (getKey() && catOf(text)) return catSearch(text, onPick, key); resultsEl.innerHTML = '<div class="msg">No ATMs found. Turn on offline routing and search in Settings, or add the business search key</div>'; return; }
+      all.sort(function (a, b) { return a._dist - b._dist; });
+      showResults(all.slice(0, 12), onPick);
+    });
+  }
   function catSearch(text, onPick, key) {
     var alive = newSearch();
     var url = 'https://api.tomtom.com/search/2/poiSearch/' + encodeURIComponent(text.trim()) + '.json?key=' + encodeURIComponent(key) +
