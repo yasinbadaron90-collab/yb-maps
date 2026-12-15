@@ -1506,7 +1506,7 @@
     autoPickFn = null;
     goAutoText = null;
     var gl = googleLink(text);
-    if (!idx && lastLatLng && isAtmWord(text)) return atmSearch(text, onPick);   // v91: ATMs incl. those at petrol stations, like the V2 app
+    if ((!idx || idx === 'POI') && lastLatLng && isAtmWord(text)) return atmSearch(text, onPick);   // v92: the 🏧 ATM chip passes 'POI', which v91 skipped;   // v91: ATMs incl. those at petrol stations, like the V2 app
     if (!gl && typeof navigator !== 'undefined' && navigator.onLine === false) return offlineSearchShow(text, onPick, function () { plainSearch(text, onPick, idx); });   // v84: no signal
     if (gl) return googleSearch(gl, onPick, idx);
     if (!idx && getKey() && lastLatLng && catOf(text)) return catSearch(text, onPick, getKey());   // v85
@@ -1636,7 +1636,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v91', YB_WEB_SEQ = 58;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v93', YB_WEB_SEQ = 60;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1876,45 +1876,41 @@
   // nearest first, with distance and open or closed, like Organic Maps. Anything else, or no result, searches as before.
   var CATWORDS = { atm: 7397, atms: 7397, 'cash machine': 7397, petrol: 7311, 'petrol station': 7311, fuel: 7311, pharmacy: 7326, chemist: 7326, hospital: 7321, restaurant: 7315, restaurants: 7315 };
   function catOf(text) { var k = String(text).trim().toLowerCase(); return CATWORDS.hasOwnProperty(k) ? CATWORDS[k] : 0; }
-  // v91: "atm" lists what V2 (Organic Maps) lists: stand-alone ATMs AND petrol stations, because most forecourts here have an ATM and OSM
-  // tags them that way ("Petrol Station - ATM"). TomTom's ATM category only knows stand-alone machines, so the nearest ATM looked 3+ km away.
-  // Sources, all merged and sorted by distance: TomTom ATMs (7397), TomTom petrol stations (7311) of the big brands, and the offline file
-  // (atm and fuel rows, works with no key or no signal). A petrol station is labelled "ATM likely": the app cannot see the tag itself.
+  // v91/v93: "atm" lists what V2 (Organic Maps) lists: stand-alone ATMs AND petrol stations that have an ATM. TomTom's ATM category only knows
+  // stand-alone machines, so the nearest ATM looked 3+ km away. v93: the list comes from V2's own source, the OpenStreetMap Cape Town extract,
+  // built into gl/ct.atm.json (ATMs, and petrol stations with atm=yes or an ATM within 60 m; tools/mka.py). It is fetched once, kept on the phone
+  // (localStorage yb-maps-atmlist, 30 days) and works with no signal after that. TomTom ATMs (7397, 10 km) are added when a key is set.
   function isAtmWord(text) { var k = String(text).trim().toLowerCase(); return k === 'atm' || k === 'atms' || k === 'cash machine' || k === 'cash machines'; }
-  var ATM_BRANDS = /shell|bp\b|engen|astron|caltex|sasol|total|puma|petroport|oryx|spar|checkers|pick n pay|woolworths/i;
+  var ATM_KEY = 'yb-maps-atmlist', atmMem = null;
+  function atmRows() {
+    if (atmMem) return Promise.resolve(atmMem);
+    try { var c = JSON.parse(localStorage.getItem(ATM_KEY) || 'null'); if (c && c.rows && c.rows.length > 100 && Date.now() - c.t < 30 * 86400000) { atmMem = c.rows; return Promise.resolve(atmMem); } } catch (e) { }
+    return fetchJson(GL_BASE + 'ct.atm.json', 10000).then(function (d) {
+      if (!d || !d.rows || d.rows.length < 100) throw new Error('atm list incomplete');
+      atmMem = d.rows;
+      try { localStorage.setItem(ATM_KEY, JSON.stringify({ t: Date.now(), rows: d.rows })); } catch (e) { }
+      return atmMem;
+    });
+  }
   function atmSearch(text, onPick) {
     var alive = newSearch(), c = lastLatLng, key = getKey(), all = [];
-    function add(name, addr, lat, lon, likely, poi) {
-      var d = distM(c.lat, c.lng, lat, lon);
-      for (var i = 0; i < all.length; i++) if (distM(all[i].lat, all[i].lon, lat, lon) < 40) {   // same spot from two sources: keep the first, mark ATM if either is an ATM
-        if (!likely) { all[i]._likely = false; all[i].display_name = name + ' (ATM)' + (addr ? ', ' + addr : ''); }
-        return;
-      }
-      all.push({ display_name: name + (likely ? ' (petrol station, ATM likely)' : ' (ATM)') + (addr ? ', ' + addr : ''), lat: lat, lon: lon, _poi: poi || null, _dist: d, _likely: likely });
+    function add(name, addr, lat, lon, fuel, poi) {
+      for (var i = 0; i < all.length; i++) if (distM(all[i].lat, all[i].lon, lat, lon) < 60) return;   // same place from two sources: keep the first
+      name = String(name).replace(/,/g, ' /');   // showResults splits on commas
+      all.push({ display_name: name + (fuel ? ' (petrol station ATM)' : ' (ATM)') + (addr ? ', ' + addr : ''), lat: lat, lon: lon, _poi: poi || null, _dist: distM(c.lat, c.lng, lat, lon) });
     }
-    function tt(cat, radius, likely) {
-      if (!key) return Promise.resolve();
-      var url = 'https://api.tomtom.com/search/2/poiSearch/' + (likely ? 'petrol' : 'atm') + '.json?key=' + encodeURIComponent(key) +
-                '&categorySet=' + cat + '&lat=' + c.lat + '&lon=' + c.lng + '&radius=' + radius + '&limit=20&language=en-GB&openingHours=nextSevenDays';
-      return fetchJson(url, 8000).then(function (d) {
-        (d.results || []).forEach(function (r) {
-          var name = (r.poi && r.poi.name) || '', addr = (r.address && r.address.freeformAddress) || '';
-          if (likely && !ATM_BRANDS.test(name)) return;
-          add(name || 'Cash machine', addr, r.position.lat, r.position.lon, likely, r.poi);
-        });
-      }).catch(function () { });
-    }
-    var off = offsLoad().then(function (rows) {
-      rows.forEach(function (r) {
-        if (r.cat !== 'atm' && r.cat !== 'fuel') return;
-        if (distM(c.lat, c.lng, r.lat, r.lon) > 10000) return;
-        if (r.cat === 'fuel' && !ATM_BRANDS.test(r.name)) return;
-        add(r.name, '', r.lat, r.lon, r.cat === 'fuel', null);
+    var mine = atmRows().then(function (rows) {
+      rows.forEach(function (r) { if (distM(c.lat, c.lng, r[1], r[2]) <= 15000) add(r[0], '', r[1], r[2], r[3] === 'f', null); });
+    }).catch(function () { dlog('atm list not available'); });
+    var tt = !key ? Promise.resolve() : fetchJson('https://api.tomtom.com/search/2/poiSearch/atm.json?key=' + encodeURIComponent(key) +
+              '&categorySet=7397&lat=' + c.lat + '&lon=' + c.lng + '&radius=10000&limit=20&language=en-GB&openingHours=nextSevenDays', 8000).then(function (d) {
+      (d.results || []).forEach(function (r) {
+        add((r.poi && r.poi.name) || 'Cash machine', (r.address && r.address.freeformAddress) || '', r.position.lat, r.position.lon, false, r.poi);
       });
     }).catch(function () { });
-    Promise.all([tt(7397, 10000, false), tt(7311, 5000, true), off]).then(function () {
+    Promise.all([mine, tt]).then(function () {
       if (!alive()) return;
-      if (!all.length) { if (getKey() && catOf(text)) return catSearch(text, onPick, key); resultsEl.innerHTML = '<div class="msg">No ATMs found. Turn on offline routing and search in Settings, or add the business search key</div>'; return; }
+      if (!all.length) { if (key && catOf(text)) return catSearch(text, onPick, key); resultsEl.innerHTML = '<div class="msg">No ATMs found</div>'; return; }
       all.sort(function (a, b) { return a._dist - b._dist; });
       showResults(all.slice(0, 12), onPick);
     });
