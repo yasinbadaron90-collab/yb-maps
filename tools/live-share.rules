@@ -1,0 +1,15 @@
+// Add this block INSIDE the existing `match /databases/{database}/documents { ... }` of the Firebase project my-dashboard-b3483
+// (Firebase console > Firestore Database > Rules). Do not remove the Dashboard's own rules. Then Publish.
+    match /liveShares/{token} {
+      // anyone holding the (unguessable) link may read it, until it expires; nobody may list the collection
+      allow get: if resource.data.exp > request.time.toMillis();
+      allow list: if false;
+      // the phone writes only these numbers, to a long random document id, and never asks for more than 12 hours
+      allow create, update: if token.size() >= 20 && token.size() <= 40
+        && request.resource.data.keys().hasOnly(['lat', 'lon', 'acc', 'spd', 't', 'exp'])
+        && request.resource.data.keys().hasAll(['lat', 'lon', 't', 'exp'])
+        && request.resource.data.lat is number && request.resource.data.lon is number
+        && request.resource.data.t is number && request.resource.data.exp is number
+        && request.resource.data.exp <= request.time.toMillis() + 43200000;
+      allow delete: if token.size() >= 20 && token.size() <= 40;
+    }

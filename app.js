@@ -758,16 +758,107 @@
     syncBarMode();
   });
 
-  // v78: live location for the person being picked up. Google Maps has no link that opens its share screen, so this
-  // opens Google Maps and says the three taps. Nothing is sent from here and no server is involved.
+  // v94: your own live-location link (replaces the v78 hand-off to Google Maps). The share button makes a random link
+  // <page>?live=<token>; while it is on, this phone writes its position to one Firestore document (liveShares/<token>, REST, no SDK)
+  // every 5 s, and anyone who opens the link sees the web Maps page with a moving dot and no controls. It ends on Stop (tap 📡 again),
+  // or after 2 h (if the app is closed the document just stops updating and expires by its own exp time). Needs the Firestore rules in tools/live-share.rules.
+  // Only lat, lon, speed, accuracy and times are sent: no name, no route, no places. The Firebase web key is public by design
+  // (it names the project; the rules decide who may read or write).
+  var LIVE_KEY = 'AIzaSyDF8tMtpqWufVg71B5LIVU4M-sEIo0mK3o';
+  var LIVE_DOC = 'https://firestore.googleapis.com/v1/projects/my-dashboard-b3483/databases/(default)/documents/liveShares/';
+  var LIVE_PAGE = 'https://yasinbadaron90-collab.github.io/yb-maps/';
+  var LIVE_HOURS = 2, LIVE_EVERY_MS = 5000;
+  var LIVE_VIEW = (/[?&]live=([A-Za-z0-9_-]{20,40})/.exec(location.search) || [])[1] || '';
+  var liveTok = '', liveShareTimer = null, liveEnd = 0, liveFails = 0, liveAcc = 0, liveBusy = false;
+  function liveToken() {
+    var a = new Uint8Array(18); crypto.getRandomValues(a);
+    return btoa(String.fromCharCode.apply(null, a)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');   // 24 characters
+  }
+  function liveWrite(tok) {
+    var f = lastLatLng, now = Date.now();
+    if (!f) return Promise.resolve(false);
+    var fields = { lat: { doubleValue: f.lat }, lon: { doubleValue: f.lng }, acc: { doubleValue: liveAcc || 0 },
+                   spd: { doubleValue: lastKmh || 0 }, t: { integerValue: String(now) }, exp: { integerValue: String(liveEnd) } };
+    return fetch(LIVE_DOC + tok + '?key=' + LIVE_KEY, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: fields }) })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return true; });
+  }
+  function liveButton() {
+    var b = document.getElementById('share-live'); if (!b) return;
+    b.style.outline = liveTok ? '3px solid #e53935' : ''; b.style.outlineOffset = liveTok ? '-3px' : '';
+    b.setAttribute('aria-label', liveTok ? 'Stop sharing live location' : 'Share live location');
+  }
+  function liveStop(why) {
+    clearInterval(liveShareTimer); liveShareTimer = null;
+    var t = liveTok; liveTok = ''; liveButton();
+    if (t) { try { fetch(LIVE_DOC + t + '?key=' + LIVE_KEY, { method: 'DELETE', keepalive: true }).catch(function () { }); } catch (e) { } }
+    if (why) flash(why, false, 4000);
+    dlog('live share off' + (why ? ': ' + why : ''));
+  }
+  function liveStart() {
+    if (liveBusy) return;
+    if (!curFix()) { flash('Waiting for GPS, try again in a moment', true, 4000); return; }
+    liveBusy = true;
+    var tok = liveToken(); liveEnd = Date.now() + LIVE_HOURS * 3600000; liveFails = 0;
+    liveWrite(tok).then(function () {
+      liveBusy = false; liveTok = tok; liveButton();
+      liveShareTimer = setInterval(function () {
+        if (Date.now() > liveEnd) { liveStop('Live sharing ended (time limit)'); return; }
+        if (!curFix()) return;   // no fresh GPS: the last position stays and the link shows how old it is
+        var cur = liveTok; liveWrite(cur).then(function () { if (cur !== liveTok) { try { fetch(LIVE_DOC + cur + '?key=' + LIVE_KEY, { method: 'DELETE' }); } catch (e) { } } liveFails = 0; }).catch(function (e) {
+          liveFails++; dlog('live share failed: ' + String(e && e.message).slice(0, 50));
+          if (liveFails === 6) flash('Live location is not reaching the server', true, 6000);
+        });
+      }, LIVE_EVERY_MS);
+      var url = LIVE_PAGE + '?live=' + tok, text = 'Follow my live location (stops in ' + LIVE_HOURS + ' h): ' + url;
+      dlog('live share on');
+      if (navigator.share) { navigator.share({ title: 'My live location', text: 'Follow my live location (stops in ' + LIVE_HOURS + ' h)', url: url }).catch(function () { }); return; }
+      try { navigator.clipboard.writeText(text).then(function () { flash('Link copied. Paste it to the person', false, 5000); }, function () { prompt('Copy the link:', text); }); }
+      catch (e) { prompt('Copy the link:', text); }
+    }).catch(function (e) {
+      liveBusy = false; dlog('live share could not start: ' + String(e && e.message).slice(0, 50));
+      flash('Live sharing is not set up on the server yet (' + String(e && e.message).slice(0, 20) + ')', true, 7000);
+    });
+  }
   document.getElementById('share-live').addEventListener('click', function () {
-    var nx = viaList()[0];
-    var nm = nx && nx.input ? nx.input.value.trim() : '';
-    flash('In Google Maps: tap the blue dot, Share location, pick ' + (nm || 'the person'), false, 8000);
-    setTimeout(function () {
-      window.location.href = 'https://www.google.com/maps/@?api=1&map_action=map';
-    }, 2500);
+    if (liveTok) { if (confirm('Stop sharing your live location?')) liveStop('Live sharing stopped'); return; }
+    liveStart();
   });
+
+  // The person who opens the link: same page, no controls, a blue dot that moves. Asks no GPS permission and sends nothing back.
+  function liveViewer(tok) {
+    var st = document.createElement('style');
+    st.textContent = '#bar,#nav,#trip,#warn,#undo,#card,#speed,#limit,#mute,#traffic,#recenter,#compass,#status,#save-place,#share-live{display:none!important}' +
+      '#livebar{position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top,0px) + 12px);z-index:5000;background:#fff;color:#1b1f23;border-radius:16px;padding:12px 16px;font:600 15px/1.3 system-ui,sans-serif;box-shadow:0 2px 12px rgba(0,0,0,.35)}' +
+      '#livebar small{display:block;font-weight:400;color:#5b6570;margin-top:2px}';
+    document.head.appendChild(st);
+    var bar = document.createElement('div'); bar.id = 'livebar'; bar.innerHTML = '<span>📡 Live location</span><small>Looking for the location…</small>';
+    document.body.appendChild(bar);
+    var sub = bar.querySelector('small'), dot = null, ring = null, follow = true, ended = false, timer = null;
+    map.on('dragstart', function () { follow = false; });
+    bar.addEventListener('click', function () { follow = true; if (dot) map.setView(dot.getLatLng(), Math.max(map.getZoom(), 16)); });
+    function end(msg) { ended = true; clearInterval(timer); sub.textContent = msg; if (dot) { dot.setStyle({ fillColor: '#9aa0a6' }); } }
+    function num(f, k) { var v = f && f[k]; return v ? Number(v.doubleValue != null ? v.doubleValue : v.integerValue) : NaN; }
+    function poll() {
+      if (ended) return;
+      fetch(LIVE_DOC + tok + '?key=' + LIVE_KEY).then(function (r) {
+        if (r.status === 404 || r.status === 403) { end('Sharing has ended'); return null; }
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      }).then(function (d) {
+        if (!d) return;
+        var f = d.fields, lat = num(f, 'lat'), lon = num(f, 'lon'), t = num(f, 't'), exp = num(f, 'exp'), spd = num(f, 'spd'), acc = num(f, 'acc');
+        if (isNaN(lat) || isNaN(lon)) throw new Error('bad data');
+        if (exp && Date.now() > exp) { end('Sharing has ended'); return; }
+        var ll = L.latLng(lat, lon);
+        if (!dot) { dot = L.circleMarker(ll, { radius: 10, color: '#fff', weight: 3, fillColor: '#1a73e8', fillOpacity: 1 }).addTo(map); map.setView(ll, 17); }
+        else { dot.setLatLng(ll); if (follow) map.panTo(ll, { animate: true }); }
+        var ago = Math.max(0, Math.round((Date.now() - t) / 1000));
+        sub.textContent = (ago < 90 ? 'Updated ' + ago + ' s ago' : 'Last seen ' + Math.round(ago / 60) + ' min ago') + (spd >= 5 ? ' · ' + Math.round(spd) + ' km/h' : (spd >= 0 ? ' · stopped' : ''));
+      }).catch(function () { if (!ended) sub.textContent = 'No signal, trying again…'; });
+    }
+    poll(); timer = setInterval(poll, 5000);
+  }
+  if (LIVE_VIEW) setTimeout(function () { liveViewer(LIVE_VIEW); }, 300);
 
   var MY_LOC = 'My location';
   var hereEl = document.getElementById('here');
@@ -4105,7 +4196,7 @@
     // speed: m/s -> km/h
     var kmh = (c.speed != null && !isNaN(c.speed)) ? Math.round(c.speed * 3.6) : null;
     speedEl.textContent = kmh == null ? '--' : kmh;
-    lastKmh = kmh; lastFixT = Date.now();
+    lastKmh = kmh; lastFixT = Date.now(); liveAcc = Math.round(c.accuracy || 0);
     if (limPanelOpen && !isStopped()) closeLimitPanel();
 
     // heading: GPS heading when moving, else bearing from last position, else keep
@@ -4166,7 +4257,7 @@
 
   if (!('geolocation' in navigator)) {
     setStatus('This device has no GPS', true);
-  } else {
+  } else if (!LIVE_VIEW) {   // v94: someone opening a live link is not asked for their own location
     navigator.geolocation.watchPosition(onPosition, onError, {
       enableHighAccuracy: true,
       maximumAge: 1000,
