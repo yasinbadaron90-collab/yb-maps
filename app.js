@@ -3179,7 +3179,7 @@
     }
     routeOpts = routes;
     routeSel = 0;
-    joinedRoute = false; routeAskedAt = a && a.lat != null ? { lat: a.lat, lon: a.lng != null ? a.lng : a.lon } : null;   // v88
+    joinedRoute = false; var ra = lastLatLng || a; routeAskedAt = ra && ra.lat != null ? { lat: ra.lat, lon: ra.lng != null ? ra.lng : ra.lon } : null;   // v88: where the car is when the route arrives
     endMarker = L.marker(b, { icon: endIcon, interactive: false, keyboard: false }).addTo(map);
     drawStopMarkers();
     if (!routeFromGps) {
