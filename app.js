@@ -1630,7 +1630,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v87', YB_WEB_SEQ = 54;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v88', YB_WEB_SEQ = 55;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -3532,6 +3532,7 @@
     }
     routeOpts = routes;
     routeSel = 0;
+    joinedRoute = false; var ra = lastLatLng || a; routeAskedAt = ra && ra.lat != null ? { lat: ra.lat, lon: ra.lng != null ? ra.lng : ra.lon } : null;   // v88: where the car is when the route arrives
     endMarker = L.marker(b, { icon: endIcon, interactive: false, keyboard: false }).addTo(map);
     drawStopMarkers();
     if (!routeFromGps) {
@@ -4045,6 +4046,11 @@
     return false;
   }
 
+  // v88 (drivelog_33, 15 Dec): 6 of the reroutes were "off route 4 s, 56-84 m off, 0 km into the route": a new route starts on the
+  // road nearest the car, which can be 60-80 m away (driveway, unnamed road), so the car looked off a route it had not joined yet and
+  // was sent for a new one that started in the same place. Until the car has been on the route once, the plain "more than 50 m off
+  // for 4 s" rule waits, as long as the car is still within NOJOIN_M of where the route was asked. Past that it works as before.
+  var NOJOIN_M = 150, joinedRoute = true, routeAskedAt = null;
   function checkRoute(lat, lon, coords, stamp) {
     if (!routePts || !toPt) return;
     // reached the next stop?
@@ -4100,7 +4106,8 @@
     if (min > OFF_ROUTE_M) {
       if (!offSince) offSince = now;
       else far = now - offSince > OFF_ROUTE_MS;
-    } else { offSince = 0; }
+    } else { offSince = 0; joinedRoute = true; }
+    if (far && !joinedRoute && routeAskedAt && distM(lat, lon, routeAskedAt.lat, routeAskedAt.lon) < NOJOIN_M) { far = false; offSince = offSince || now; }   // v88
     if (stopNotReached(lat, lon, min, now)) return;
     if (routing || now < rerouteHoldUntil) return;
     var since = now - lastReroute;
