@@ -1462,7 +1462,7 @@
     autoPickFn = null;
     goAutoText = null;
     var gl = googleLink(text);
-    if (!idx && lastLatLng && isAtmWord(text)) return atmSearch(text, onPick);   // v91: ATMs incl. those at petrol stations, like the V2 app
+    if ((!idx || idx === 'POI') && lastLatLng && isAtmWord(text)) return atmSearch(text, onPick);   // v92: the 🏧 ATM chip passes 'POI', which v91 skipped;   // v91: ATMs incl. those at petrol stations, like the V2 app
     if (!gl && typeof navigator !== 'undefined' && navigator.onLine === false) return offlineSearchShow(text, onPick, function () { plainSearch(text, onPick, idx); });   // v84: no signal
     if (gl) return googleSearch(gl, onPick, idx);
     if (!idx && getKey() && lastLatLng && catOf(text)) return catSearch(text, onPick, getKey());   // v85

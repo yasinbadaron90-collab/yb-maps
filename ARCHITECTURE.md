@@ -194,3 +194,6 @@ Not in any repo: the source exists only as `YB-Maps-Android-source-vNN.zip` that
 - `isAtmWord` / `atmSearch` (called first in `search()` for "atm", "atms", "cash machine(s)"; works with or without the TomTom key): merges TomTom ATMs (7397, 10 km), TomTom petrol stations (7311, 5 km, only big forecourt brands in `ATM_BRANDS`) and the offline file's `atm` and `fuel` rows (10 km), drops duplicates within 40 m, sorts by distance, shows 12. A petrol station is labelled "(petrol station, ATM likely)": the app cannot see the OSM `atm=yes` tag, so this is a guess by brand. Not the same data as V2.
 - Exact V2 parity needs the OSM `atm` tag on fuel stations in `gl/ct.search.gz` (rebuild with `mks.py` from the BBBike extract; this session cannot reach it) or V2's own map files. Not done.
 - sw.js `yb-maps-v91`; OTA seq 58. NOT tried on a phone.
+
+## v92: the 🏧 ATM chip uses the v91 ATM search (15 Dec 2026)
+- v91 skipped `atmSearch` whenever `search()` got an `idx`, and the Nearby chips (`NEARBY`, "🏧 ATM") call `search('atm', pickTo, 'POI')`, so tapping the chip still gave the old TomTom list (nearest 4.4 km). Now `idx === 'POI'` also goes to `atmSearch` for "atm" words. Typed "atm" + Go already worked through the v91 path. sw.js `yb-maps-v92`; OTA seq 59. NOT tried on a phone.
