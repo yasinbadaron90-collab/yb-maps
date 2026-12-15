@@ -1,5 +1,6 @@
 (function () {
   'use strict';
+  var YB_LOG_KEY = 'yb-app-log', ybLog = null, ybLogT = null;     // v87 (not a yb-maps- key: those are copied to the native store and exported)
   var YB_ICO_VOLON = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M15.5 9a4 4 0 010 6M18 6.5a8 8 0 010 11"/></svg>', YB_ICO_VOLOFF = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>';   // v23: drawn icons, not emoji
 
   var DEFAULT_CENTER = [-33.9249, 18.4241]; // Cape Town
@@ -1629,7 +1630,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v86', YB_WEB_SEQ = 53;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v87', YB_WEB_SEQ = 54;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -1924,6 +1925,85 @@
     return chain.then(function () { return G.put('ready', String(Date.now())); });
   }
 
+  // v87: Settings > Saved places (go, rename, remove, save where I am) and Drive log (share, copy, clear)
+  function wireFavsAndLog() {
+    var list = document.getElementById('favlist'), msg = document.getElementById('favmsg');
+    function say(t) { if (msg) msg.textContent = t || ''; }
+    function render() {
+      list.innerHTML = '';
+      var l = getPlaces();
+      if (!l.length) { var e = document.createElement('p'); e.className = 'state'; e.style.cssText = 'font-size:13px;font-weight:400'; e.textContent = 'No saved places yet. Search a place and tap the star, or use the button below.'; list.appendChild(e); return; }
+      l.forEach(function (p, i) {
+        var row = document.createElement('div'); row.className = 'srow'; if (i) row.style.marginTop = '8px';
+        var go1 = document.createElement('button'); go1.type = 'button'; go1.className = 'btn2'; go1.textContent = '⭐ ' + p.name;
+        go1.addEventListener('click', function () {
+          resultsEl.classList.remove('full', 'drag'); resultsEl.style.transform = ''; resultsEl.innerHTML = '';
+          toPt = L.latLng(p.lat, p.lon); toEl.value = p.name; go();
+        });
+        var ren = document.createElement('button'); ren.type = 'button'; ren.textContent = '✎'; ren.setAttribute('aria-label', 'Rename ' + p.name);
+        ren.addEventListener('click', function () {
+          row.innerHTML = '';
+          var inp = document.createElement('input'); inp.type = 'text'; inp.value = p.name; inp.autocomplete = 'off';
+          var ok = document.createElement('button'); ok.type = 'button'; ok.textContent = 'Save';
+          ok.addEventListener('click', function () {
+            var n = inp.value.trim(); if (!n) { inp.focus(); return; }
+            if (n.toLowerCase() !== p.name.toLowerCase() && getPlaces().some(function (q) { return q.name.toLowerCase() === n.toLowerCase(); })) { say('A place called \u201C' + n + '\u201D already exists.'); return; }
+            var cur = getPlaces().filter(function (q) { return q.name.toLowerCase() !== n.toLowerCase() || q.name === p.name; });
+            cur.forEach(function (q) { if (q.name === p.name && q.lat === p.lat && q.lon === p.lon) q.name = n; });
+            setPlaces(cur); say('Renamed to “' + n + '”.'); render();
+          });
+          var cn = document.createElement('button'); cn.type = 'button'; cn.textContent = '\u2715'; cn.setAttribute('aria-label', 'Cancel'); cn.addEventListener('click', render);
+          row.appendChild(inp); row.appendChild(ok); row.appendChild(cn); inp.focus();
+        });
+        var del = document.createElement('button'); del.type = 'button'; del.textContent = '✕'; del.setAttribute('aria-label', 'Remove ' + p.name);
+        var armed = null;
+        del.addEventListener('click', function () {
+          if (!armed) { del.textContent = 'Sure?'; armed = setTimeout(function () { armed = null; del.textContent = '✕'; }, 4000); return; }
+          clearTimeout(armed);
+          setPlaces(getPlaces().filter(function (q) { return !(q.name === p.name && q.lat === p.lat && q.lon === p.lon); }));
+          say('Removed “' + p.name + '”.'); render();
+        });
+        row.appendChild(go1); row.appendChild(ren); row.appendChild(del); list.appendChild(row);
+      });
+    }
+    render();
+    var add = document.getElementById('favadd'), nw = document.getElementById('favnew'), nm = document.getElementById('favname');
+    add.addEventListener('click', function () {
+      if (!curFix()) { say('No GPS fix yet. Wait for the GPS, then try again.'); return; }
+      say(''); nw.classList.remove('hidden'); nm.focus();
+    });
+    document.getElementById('favsave').addEventListener('click', function () {
+      var n = nm.value.trim(); if (!n) { nm.focus(); return; }
+      var at = curFix(); if (!at) { say('No GPS fix yet. Wait for the GPS, then try again.'); return; }
+      savePlace(n, at.lat, at.lng); nm.value = ''; nw.classList.add('hidden'); say('Saved “' + n + '” here.'); render();
+    });
+    // drive log (Android app only)
+    if (!document.getElementById('logshare')) return;
+    var lm = document.getElementById('logmsg'), box = document.getElementById('logbox');
+    function lsay(t) { lm.textContent = t; }
+    function lines() { return ybLogList().length; }
+    lsay(lines() + ' lines kept on this phone (last 1500).');
+    function copyText(t) {
+      function manual() { box.value = t; box.classList.remove('hidden'); box.focus(); box.select(); lsay('Could not copy by itself. Long-press the text above, Select all, Copy.'); }
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(function () { lsay('Copied ' + lines() + ' lines. Paste them into the chat.'); }, manual);
+      else {
+        try { box.value = t; box.classList.remove('hidden'); box.select(); if (document.execCommand('copy')) { box.classList.add('hidden'); lsay('Copied ' + lines() + ' lines. Paste them into the chat.'); return; } } catch (e) {}
+        manual();
+      }
+    }
+    document.getElementById('logcopy').addEventListener('click', function () { copyText(ybLogText()); });
+    document.getElementById('logshare').addEventListener('click', function () {
+      var t = ybLogText();
+      function fail(err) { if (err && err.name === 'AbortError') { lsay('Share closed.'); return; } copyText(t); }
+      if (!navigator.share) { copyText(t); return; }
+      try {
+        var f = new File([t], 'yb-maps-log.txt', { type: 'text/plain' }), d = { title: 'YB Maps log', files: [f] };
+        if (navigator.canShare && navigator.canShare(d)) navigator.share(d).then(function () { lsay('Shared.'); }, fail);
+        else navigator.share({ title: 'YB Maps log', text: t }).then(function () { lsay('Shared.'); }, fail);
+      } catch (e) { copyText(t); }
+    });
+    document.getElementById('logclear').addEventListener('click', function () { ybLog = []; ybLogSave(); box.value = ''; box.classList.add('hidden'); lsay('Log cleared.'); });
+  }
   function showSettings() {
     // tap the cog again to hide the panel
     if (resultsEl.querySelector('.settings')) { resultsEl.classList.remove('full', 'drag'); resultsEl.style.transform = ''; resultsEl.innerHTML = ''; return; }
@@ -1954,7 +2034,16 @@
         (cartoKey() ? '<div class="srow" style="margin-top:8px"><button id="styleoff" type="button" class="btn2">Back to standard map</button></div>' : '') +
       '</div>' +
       '</div><div class="sec">Map data</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
-      '</div><div class="sec">App</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="movetoggle" type="button" class="btn2">📦 Move settings to another app ▸</button></div>' +
+      '</div><div class="sec">Saved places</div><div class="grp"><div id="favlist"></div>' +
+      '<div class="srow" style="margin-top:8px"><button id="favadd" type="button" class="btn2">\u2B50 Save where I am now</button></div>' +
+      '<div id="favnew" class="hidden"><div class="srow" style="margin-top:8px"><input id="favname" type="text" placeholder="Name, e.g. Home" autocomplete="off"><button id="favsave" type="button">Save</button></div></div>' +
+      '<p id="favmsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400"></p>' +
+      '</div>' + (window.__ybOta ? '<div class="sec">Drive log</div><div class="grp">' +
+      '<div class="srow"><button id="logshare" type="button" class="btn2">\uD83D\uDCE4 Share log</button></div>' +
+      '<div class="srow"><button id="logcopy" type="button" class="btn2">\uD83D\uDCCB Copy log</button><button id="logclear" type="button" class="btn2">Clear</button></div>' +
+      '<textarea id="logbox" class="hidden" rows="6" readonly></textarea>' +
+      '<p id="logmsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400"></p></div>' : '') +
+      '<div class="sec">App</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="movetoggle" type="button" class="btn2">📦 Move settings to another app ▸</button></div>' +
       '<div id="movepanel" class="hidden">' +
         '<p>In the old app tap Copy settings. In the new app paste into the box and tap Import. Your keys, saved places and speed-limit fixes come across. It contains your keys: paste it only into the new app.</p>' +
         '<div class="srow"><button id="movecopy" type="button">Copy settings</button></div>' +
@@ -1973,6 +2062,7 @@
       '<p class="state" style="margin-top:8px;font-size:13px;font-weight:400">App version 79' + (window.__ybOta ? ' / web files ' + YB_WEB_VER : '') + '</p></details>';
     resultsEl.appendChild(box);
     otaWire();
+    wireFavsAndLog();
     // v25: Settings is a bottom sheet: drag the handle/title down to close, up to fill the screen; also pull down from the top of the list, or swipe up from the very bottom edge
     (function () {
       var sh = box.querySelector('.sethead'), sheet = resultsEl, y0 = null, dy = 0, t0 = 0, mode = '';
@@ -2807,7 +2897,27 @@
   // barely started, is said again once afterwards (v76).
   // A newer turn also interrupts an older turn or "faster route". `text` may be a function, asked when
   // it is its turn to be spoken (null = no longer true, skip it).
-  function ybd(s) { try { if (window.__ybDbg) window.__ybDbg(s); } catch (e) {} }   // Android app only: voice decisions go to the drive log
+  // v87: the page keeps its own copy of the drive log (times, states, voice and reroute decisions; never coordinates) so Settings
+  // can share it. The phone-side log (GPS fixes, service) is still the Log button on the notification.
+  function ybLogList() {
+    if (ybLog) return ybLog;
+    try { ybLog = JSON.parse(localStorage.getItem(YB_LOG_KEY) || '[]'); if (!Array.isArray(ybLog)) ybLog = []; } catch (e) { ybLog = []; }
+    return ybLog;
+  }
+  function ybLogSave() { clearTimeout(ybLogT); ybLogT = null; try { localStorage.setItem(YB_LOG_KEY, JSON.stringify(ybLogList())); } catch (e) {} }
+  function ybLogPush(t) {
+    var l = ybLogList(), d = new Date();
+    function p(n, w) { n = String(n); while (n.length < (w || 2)) n = '0' + n; return n; }
+    l.push(d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + p(d.getMilliseconds(), 3) + ' ' + String(t).slice(0, 300));
+    if (l.length > 1500) l.splice(0, l.length - 1500);
+    if (!ybLogT) ybLogT = setTimeout(ybLogSave, 5000);
+  }
+  function ybLogText() {
+    return 'YB Maps app log (this page only: no coordinates, but it has street and place names). Web files ' + (typeof YB_WEB_VER !== 'undefined' ? YB_WEB_VER : '?') + '\nThe phone-side log (GPS fixes, service) is the Log button on the notification.\n' + ybLogList().join('\n');
+  }
+  document.addEventListener('visibilitychange', function () { if (document.hidden && ybLogT) ybLogSave(); });
+  window.addEventListener('pagehide', function () { if (ybLogT) ybLogSave(); });
+  function ybd(s) { ybLogPush(s); try { if (window.__ybDbg) window.__ybDbg(s); } catch (e) {} }   // Android app only: voice decisions go to the drive log
   function sayWaitMs(kind) {     // Android app: with the screen off a turn may wait 3x longer (its words are checked when it is spoken)
     var w = SAY_WAIT_MS[kind];
     return document.hidden && (kind === 'turn' || kind === 'now' || kind === 'dest') ? w * 3 : w;
