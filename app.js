@@ -547,7 +547,7 @@
   var CORR_M = 60, CORR_ON_M = 40, CORR_HAVE_M = 25, CORR_STEP_M = 50, CORR_CHUNK = 300;
   // The Android app has its own storage (https://localhost); on github.io the browser app shares it with the dashboard,
   // whose money data must never run out of room, so the browser app keeps far less.
-  var CORR_KEEP = 12, CORR_PIN_KEEP = 40, CORR_DAYS = 45, CORR_RETRY_MS = [20000, 60000, 120000];
+  var CORR_KEEP = 12, CORR_PIN_KEEP = 40, CORR_DAYS = 45, CORR_RETRY_MS = [20000, 60000, 120000, 300000, 600000, 900000];   // v97: was 3 tries and then given up for the whole drive (15 Dec: servers down all day); now 3 quick tries, then 5, 10 and 15 min while the same route is on
   var CORR_BYTES = location.hostname === 'localhost' ? 2500000 : 400000;
   var KEEP_TAGS = ['highway', 'name', 'ref', 'maxspeed', 'maxspeed:forward', 'maxspeed:backward', 'maxspeed:type', 'source:maxspeed'];
   var corridors = [];              // newest first: {t: last used, ft: fetched, pts:[{lat,lon}], bb:[s,w,n,e], ways:[{id,tags,geometry,bb}], cams:[{id,lat,lon,max}]}
@@ -1784,7 +1784,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v96', YB_WEB_SEQ = 63;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v97', YB_WEB_SEQ = 64;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
