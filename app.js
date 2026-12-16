@@ -773,6 +773,29 @@
     syncBarMode();
   });
 
+  // v95: swipe up on the search panel (saved places, chips, results) to fold it away, like Google Maps. Only when the list is
+  // not scrolling (top and bottom both in view, or already at the bottom) and not while naming a place; tapping Where to? brings it back.
+  (function () {
+    var sy = null, sx = 0, atEnd0 = false;
+    resultsEl.addEventListener('touchstart', function (e) {
+      if (e.touches.length !== 1) { sy = null; return; }
+      sy = e.touches[0].clientY; sx = e.touches[0].clientX;
+      atEnd0 = !(resultsEl.scrollHeight > resultsEl.clientHeight + 2 && resultsEl.scrollTop + resultsEl.clientHeight < resultsEl.scrollHeight - 2);   // judged before the finger moves the list
+    }, { passive: true });
+    resultsEl.addEventListener('touchend', function (e) {
+      if (sy === null) return;
+      var t = e.changedTouches[0], dy = sy - t.clientY, dx = Math.abs(t.clientX - sx);
+      sy = null;
+      if (dy < 60 || dx > dy * 0.7) return;
+      if (resultsEl.querySelector('.namer, input')) return;
+      if (!atEnd0) return;
+      endSearch();
+      resultsEl.innerHTML = '';
+      try { toEl.blur(); } catch (er) { }
+    }, { passive: true });
+    resultsEl.addEventListener('touchcancel', function () { sy = null; }, { passive: true });
+  })();
+
   // v94: your own live-location link (replaces the v78 hand-off to Google Maps). The share button makes a random link
   // <page>?live=<token>; while it is on, this phone writes its position to one Firestore document (liveShares/<token>, REST, no SDK)
   // every 5 s, and anyone who opens the link sees the web Maps page with a moving dot and no controls. It ends on Stop (tap 📡 again),
@@ -1727,7 +1750,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v94', YB_WEB_SEQ = 61;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v95', YB_WEB_SEQ = 62;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
