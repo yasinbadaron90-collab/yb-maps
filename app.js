@@ -14,6 +14,7 @@
   // The two mirrors of overpass-api.de are new and NOT yet proven from a phone: read the next drive log. Two servers are
   // now asked at the same moment (see overpass()) so one dead server no longer costs the wait.
   var OVERPASS_URLS = [
+    'https://yb-maps-overpass-cache.yasin-badaron90.workers.dev/api/interpreter',   // v98: own Cloudflare cache in front of the servers below (keeps good answers 24 h, never errors); worker source in tools/overpass-cache-worker.js
     'https://overpass-api.de/api/interpreter',
     'https://z.overpass-api.de/api/interpreter',
     'https://lz4.overpass-api.de/api/interpreter'
