@@ -1,6 +1,6 @@
 {
-  "ver": "v95",
-  "seq": 62,
+  "ver": "v96",
+  "seq": 63,
   "minBinary": 28,
   "files": {
     "index.html": {
@@ -9,9 +9,9 @@
       "sha256": "9b45da149a725ad9cd4050d4aa18d87d7ed5b751189248c1e697364d8eeba6b0"
     },
     "app.js": {
-      "sha": "41f54edef80db3549a97518a96aa8e5ef55373ce35d6c29ee2c9749293533756",
-      "size": 273780,
-      "sha256": "41f54edef80db3549a97518a96aa8e5ef55373ce35d6c29ee2c9749293533756"
+      "sha": "b7cbb5174df6788152f22796c4fd8c4e7c78fb2f6d07af0742996f64d67e8e15",
+      "size": 276009,
+      "sha256": "b7cbb5174df6788152f22796c4fd8c4e7c78fb2f6d07af0742996f64d67e8e15"
     },
     "style.css": {
       "sha": "c92526386710afed66e92c1c7e7f76c24ebeb3117cf717ece21fbc34617c4e44",

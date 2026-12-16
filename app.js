@@ -776,24 +776,58 @@
   // v95: swipe up on the search panel (saved places, chips, results) to fold it away, like Google Maps. Only when the list is
   // not scrolling (top and bottom both in view, or already at the bottom) and not while naming a place; tapping Where to? brings it back.
   (function () {
-    var sy = null, sx = 0, atEnd0 = false;
+    // v96: smooth. The panel follows the finger while you swipe up (moves up and fades), then on release either slides away and
+    // collapses (past 60 px) or springs back. Only transform, opacity and max-height are animated.
+    var sy = null, sx = 0, atEnd0 = false, drag = false, busy = false, backT = null, seq0 = 0;
+    function reset() {
+      resultsEl.style.transition = ''; resultsEl.style.transform = ''; resultsEl.style.opacity = '';
+      resultsEl.style.maxHeight = ''; resultsEl.style.overflow = '';
+    }
     resultsEl.addEventListener('touchstart', function (e) {
-      if (e.touches.length !== 1) { sy = null; return; }
-      sy = e.touches[0].clientY; sx = e.touches[0].clientX;
+      if (busy) { sy = null; return; }
+      if (backT) { clearTimeout(backT); backT = null; reset(); }
+      if (e.touches.length !== 1) { sy = null; if (drag) { drag = false; reset(); } return; }
+      sy = e.touches[0].clientY; sx = e.touches[0].clientX; drag = false;
       atEnd0 = !(resultsEl.scrollHeight > resultsEl.clientHeight + 2 && resultsEl.scrollTop + resultsEl.clientHeight < resultsEl.scrollHeight - 2);   // judged before the finger moves the list
     }, { passive: true });
+    resultsEl.addEventListener('touchmove', function (e) {
+      if (sy === null || !atEnd0 || busy) return;
+      var t = e.touches[0], dy = sy - t.clientY, dx = Math.abs(t.clientX - sx);
+      if (dy <= 8 || dx > dy * 0.7 || resultsEl.querySelector('.namer, input')) { if (drag) { drag = false; reset(); } return; }
+      drag = true;
+      resultsEl.style.transition = 'none';
+      resultsEl.style.transform = 'translateY(' + (-dy * 0.7) + 'px)';
+      resultsEl.style.opacity = String(Math.max(0.25, 1 - dy / 220));
+    }, { passive: true });
     resultsEl.addEventListener('touchend', function (e) {
-      if (sy === null) return;
+      if (sy === null) { if (drag && !busy) { drag = false; reset(); } return; }
       var t = e.changedTouches[0], dy = sy - t.clientY, dx = Math.abs(t.clientX - sx);
       sy = null;
-      if (dy < 60 || dx > dy * 0.7) return;
-      if (resultsEl.querySelector('.namer, input')) return;
-      if (!atEnd0) return;
-      endSearch();
-      resultsEl.innerHTML = '';
-      try { toEl.blur(); } catch (er) { }
+      var wasDrag = drag; drag = false;
+      var commit = dy >= 60 && dx <= dy * 0.7 && atEnd0 && !resultsEl.querySelector('.namer, input');
+      if (!commit) {
+        if (wasDrag) {
+          resultsEl.style.transition = 'transform .18s ease-out, opacity .18s ease-out';
+          resultsEl.style.transform = ''; resultsEl.style.opacity = '';
+          backT = setTimeout(function () { backT = null; reset(); }, 200);
+        }
+        return;
+      }
+      busy = true; seq0 = searchSeq;
+      var h = resultsEl.offsetHeight;
+      resultsEl.style.overflow = 'hidden'; resultsEl.style.maxHeight = h + 'px';
+      void resultsEl.offsetHeight;
+      resultsEl.style.transition = 'transform .2s ease-out, opacity .2s ease-out, max-height .2s ease-out';
+      resultsEl.style.transform = 'translateY(' + (-h * 0.5) + 'px)'; resultsEl.style.opacity = '0'; resultsEl.style.maxHeight = '0px';
+      setTimeout(function () {
+        reset(); busy = false;
+        if (seq0 === searchSeq) {   // a search typed during the 0.2 s is left alone (and keeps its keyboard)
+          endSearch(); resultsEl.innerHTML = '';
+          try { toEl.blur(); } catch (er) { }
+        }
+      }, 220);
     }, { passive: true });
-    resultsEl.addEventListener('touchcancel', function () { sy = null; }, { passive: true });
+    resultsEl.addEventListener('touchcancel', function () { sy = null; if (drag) { drag = false; reset(); } }, { passive: true });
   })();
 
   // v94: your own live-location link (replaces the v78 hand-off to Google Maps). The share button makes a random link
@@ -1750,7 +1784,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v95', YB_WEB_SEQ = 62;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v96', YB_WEB_SEQ = 63;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
