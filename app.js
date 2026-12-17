@@ -338,9 +338,9 @@
               ovDownUntil = Date.now() + waitS * 1000;
               dlog('every OSM data server failed (' + ovDownN + ' in a row): none asked for ' + waitS + ' s');
               // v90: say once (at most every 15 min) why limits and cameras may be missing
-              if (ovDownN >= 3 && Date.now() - (window.__ybBusyAt || 0) > 900000) {
+              if (ovDownN >= 3 && Date.now() - (window.__ybBusyAt || 0) > 1800000 && !(routePts && corridors && corridors.length)) {   // v99: not when the route's roads are already on the phone (limits and cameras still work then)
                 window.__ybBusyAt = Date.now();
-                try { flash('Map data servers are busy: speed limits use saved roads or TomTom, cameras may be missing', true, 7000); } catch (e) { }
+                try { flash('Map data servers are busy: speed limits use saved roads or TomTom, cameras may be missing', false, 5000); } catch (e) { }   // v99: no longer red
               }
             }
             reject(new Error('OSM data servers busy'));
@@ -864,7 +864,7 @@
         if (!curFix()) return;   // no fresh GPS: the last position stays and the link shows how old it is
         var cur = liveTok; liveWrite(cur).then(function () { if (cur !== liveTok) { try { fetch(LIVE_DOC + cur + '?key=' + LIVE_KEY, { method: 'DELETE' }); } catch (e) { } } liveFails = 0; }).catch(function (e) {
           liveFails++; dlog('live share failed: ' + String(e && e.message).slice(0, 50));
-          if (liveFails === 6) flash('Live location is not reaching the server', true, 6000);
+          if (liveFails === 6) flash('Live location paused (weak signal). Still trying', false, 6000);   // v99: was a red 'not reaching the server' banner for a dropped signal
         });
       }, LIVE_EVERY_MS);
       var url = LIVE_PAGE + '?live=' + tok, text = 'Follow my live location (stops in ' + LIVE_HOURS + ' h): ' + url;
