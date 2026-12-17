@@ -1785,7 +1785,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v99', YB_WEB_SEQ = 66;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v100', YB_WEB_SEQ = 67;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -3427,7 +3427,8 @@
       sayStep(st, 'near', phrase + ' now');
     } else if (d < 230 && d >= 100 && !said.mid) {
       said.mid = said.far = said.long = true;
-      if (!(said.lastD && said.lastD < 300)) sayStep(st, 'far', phrase);
+      // v100: under 150 m with no call yet (a turn right after the last one) "In 120 metres" was cut off by "now" 2 s later
+      if (d >= 150 && !(said.lastD && said.lastD < 300)) sayStep(st, 'far', phrase);
       said.lastD = d;
     } else if (d < 350 && d >= 230 && !said.far) {
       said.far = said.long = true;

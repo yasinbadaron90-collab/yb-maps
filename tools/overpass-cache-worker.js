@@ -7,6 +7,8 @@ const UP = [
   'https://lz4.overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter'
 ];
+// overpass-api.de refuses requests with no User-Agent of their own (since April 2026); a Worker sends none unless set.
+const UA = 'yb-maps-cache/1.1 (+https://yasinbadaron90-collab.github.io/yb-maps/)';
 const TTL = 86400, MAX_BODY = 24000, STAGGER_MS = 1500, UP_TIMEOUT_MS = 40000;
 const ORIGINS = ['https://yasinbadaron90-collab.github.io', 'https://localhost', 'http://localhost', 'capacitor://localhost'];
 
@@ -24,7 +26,7 @@ async function sha(s) {
   return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 }
 function ask(url, body, ctl) {
-  return fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(body), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal })
+  return fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(body), headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA, 'Referer': 'https://yasinbadaron90-collab.github.io/yb-maps/' }, signal: ctl.signal })
     .then(async r => {
       if (!r.ok) throw new Error('server ' + r.status);
       const t = await r.text();
