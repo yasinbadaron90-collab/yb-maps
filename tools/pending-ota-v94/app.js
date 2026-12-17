@@ -1785,7 +1785,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v100', YB_WEB_SEQ = 67;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v101', YB_WEB_SEQ = 68;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -2192,30 +2192,42 @@
   function wireLog() {
     // drive log (Android app only)
     if (!document.getElementById('logshare')) return;
-    var lm = document.getElementById('logmsg'), box = document.getElementById('logbox');
+    var lm = document.getElementById('logmsg'), box = document.getElementById('logbox'), older = document.getElementById('logolder');
     function lsay(t) { lm.textContent = t; }
-    function lines() { return ybLogList().length; }
-    lsay(lines() + ' lines kept on this phone (last 1500).');
-    function copyText(t) {
+    // v101: one long paste was cut off by the chat (it lost the newest drive), so Copy hands over one part at a time, newest first
+    var parts = ybLogParts(), at = 0;
+    function about(i) { var pt = parts[i]; return 'part ' + (i + 1) + ' of ' + parts.length + ': ' + ybLogWhen(pt[0]) + ' to ' + ybLogWhen(pt[pt.length - 1]) + ', ' + pt.length + ' lines'; }
+    function idle() { lsay(parts.length ? 'Newest is ' + about(0) + '.' : 'Nothing logged yet.'); }
+    idle();
+    function copyText(t, ok) {
       function manual() { box.value = t; box.classList.remove('hidden'); box.focus(); box.select(); lsay('Could not copy by itself. Long-press the text above, Select all, Copy.'); }
-      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(function () { lsay('Copied ' + lines() + ' lines. Paste them into the chat.'); }, manual);
+      function done() { box.classList.add('hidden'); lsay(ok); }
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, manual);
       else {
-        try { box.value = t; box.classList.remove('hidden'); box.select(); if (document.execCommand('copy')) { box.classList.add('hidden'); lsay('Copied ' + lines() + ' lines. Paste them into the chat.'); return; } } catch (e) {}
+        try { box.value = t; box.classList.remove('hidden'); box.select(); if (document.execCommand('copy')) { done(); return; } } catch (e) {}
         manual();
       }
     }
-    document.getElementById('logcopy').addEventListener('click', function () { copyText(ybLogText()); });
+    function copyPart(i) {
+      if (!parts.length) { idle(); return; }
+      at = i;
+      older.classList.toggle('hidden', i + 1 >= parts.length);
+      copyText(ybLogPartText(parts, i), 'Copied ' + about(i) + '. Your paste must end with END OF PART ' + (i + 1) + '.');
+    }
+    document.getElementById('logcopy').addEventListener('click', function () { parts = ybLogParts(); copyPart(0); });
+    older.addEventListener('click', function () { copyPart(Math.min(at + 1, parts.length - 1)); });
     document.getElementById('logshare').addEventListener('click', function () {
       var t = ybLogText();
-      function fail(err) { if (err && err.name === 'AbortError') { lsay('Share closed.'); return; } copyText(t); }
-      if (!navigator.share) { copyText(t); return; }
+      parts = ybLogParts();
+      function fail(err) { if (err && err.name === 'AbortError') { lsay('Share closed.'); return; } copyPart(0); }
+      if (!navigator.share) { copyPart(0); return; }
       try {
         var f = new File([t], 'yb-maps-log.txt', { type: 'text/plain' }), d = { title: 'YB Maps log', files: [f] };
-        if (navigator.canShare && navigator.canShare(d)) navigator.share(d).then(function () { lsay('Shared.'); }, fail);
-        else navigator.share({ title: 'YB Maps log', text: t }).then(function () { lsay('Shared.'); }, fail);
-      } catch (e) { copyText(t); }
+        if (navigator.canShare && navigator.canShare(d)) navigator.share(d).then(function () { lsay('Shared the whole log as a file.'); }, fail);
+        else copyPart(0);
+      } catch (e) { copyPart(0); }
     });
-    document.getElementById('logclear').addEventListener('click', function () { ybLog = []; ybLogSave(); box.value = ''; box.classList.add('hidden'); lsay('Log cleared.'); });
+    document.getElementById('logclear').addEventListener('click', function () { ybLog = []; ybLogSave(); box.value = ''; box.classList.add('hidden'); older.classList.add('hidden'); parts = []; at = 0; lsay('Log cleared.'); });
   }
   function showSettings() {
     // tap the cog again to hide the panel
@@ -2250,7 +2262,8 @@
       '</div><div class="sec">Places</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="bookmarks" type="button" class="btn2">\u2B50 Bookmarks (' + getPlaces().length + ') \u25B8</button></div>' +
       '</div>' + (window.__ybOta ? '<div class="sec">Drive log</div><div class="grp">' +
       '<div class="srow"><button id="logshare" type="button" class="btn2">\uD83D\uDCE4 Share log</button></div>' +
-      '<div class="srow"><button id="logcopy" type="button" class="btn2">\uD83D\uDCCB Copy log</button><button id="logclear" type="button" class="btn2">Clear</button></div>' +
+      '<div class="srow"><button id="logcopy" type="button" class="btn2">\uD83D\uDCCB Copy newest</button><button id="logclear" type="button" class="btn2">Clear</button></div>' +
+      '<div class="srow"><button id="logolder" type="button" class="btn2 hidden">Copy the part before that</button></div>' +
       '<textarea id="logbox" class="hidden" rows="6" readonly></textarea>' +
       '<p id="logmsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400"></p></div>' : '') +
       '<div class="sec">App</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="movetoggle" type="button" class="btn2">📦 Move settings to another app ▸</button></div>' +
@@ -3136,6 +3149,25 @@
   }
   function ybLogText() {
     return 'YB Maps app log (this page only: no coordinates, but it has street and place names). Web files ' + (typeof YB_WEB_VER !== 'undefined' ? YB_WEB_VER : '?') + '\nThe phone-side log (GPS fixes, service) is the Log button on the notification.\n' + ybLogList().join('\n');
+  }
+  var YB_PART_CHARS = 15000;    // v101: a paste of the whole log was cut off somewhere past 25,000 characters
+  function ybLogParts() {       // newest part first; lines inside a part stay oldest to newest
+    var l = ybLogList(), out = [], end = l.length, size = 0;
+    for (var i = l.length - 1; i >= 0; i--) {
+      if (size + l[i].length + 1 > YB_PART_CHARS && i + 1 < end) { out.push(l.slice(i + 1, end)); end = i + 1; size = 0; }
+      size += l[i].length + 1;
+    }
+    if (end > 0) out.push(l.slice(0, end));
+    return out;
+  }
+  function ybLogWhen(line) {    // '2026-12-17 15:40:02.001 ...' -> '17 Dec 15:40'
+    var m = /^\d{4}-(\d\d)-(\d\d) (\d\d:\d\d)/.exec(line);
+    return m ? +m[2] + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m[1] - 1] + ' ' + m[3] : '?';
+  }
+  function ybLogPartText(parts, i) {
+    var pt = parts[i], n = i + 1;
+    return 'YB Maps log, web ' + (typeof YB_WEB_VER !== 'undefined' ? YB_WEB_VER : '?') + '. PART ' + n + ' of ' + parts.length + ' (1 = newest). ' +
+      ybLogWhen(pt[0]) + ' to ' + ybLogWhen(pt[pt.length - 1]) + ', ' + pt.length + ' lines.\n' + pt.join('\n') + '\nEND OF PART ' + n + ' (' + pt.length + ' lines)';
   }
   document.addEventListener('visibilitychange', function () { if (document.hidden && ybLogT) ybLogSave(); });
   window.addEventListener('pagehide', function () { if (ybLogT) ybLogSave(); });
