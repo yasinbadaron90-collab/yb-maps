@@ -754,6 +754,11 @@
   var AGREE_M = 25, AGREE_DEG = 45, NEAR_SEG_M = 50;
   var AWAY_M = 25, AWAY_DEG = 15, AWAY_FIXES = 3, AWAY_RISE_M = 5;
   var WRONG_DEG = 135, WRONG_MS = 3000, WRONG_MOVE_M = 25;
+  // v102: a turn the route did not ask for (or a turn missed) acts as soon as the car is TURN_M off the line and pointing
+  // TURN_DEG away from where the route goes next. Before, driving straight past a turn took 7-14 s: the road behind still
+  // counted as "running along the route" until the car was 50 m away.
+  var TURN_M = 20, TURN_DEG = 40, TURN_ACC_M = 15, TURN_AHEAD_M = 25, TURN_FIXES = 2;
+  var turnN = 0;
   var KEPT_M = 100;
   var FAST_DEST_M = 150, TURNED_AGAIN_DEG = 60, TT_REFUSED_MS = 1800000;
 
@@ -1785,7 +1790,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v101', YB_WEB_SEQ = 68;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v102', YB_WEB_SEQ = 69;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -4152,7 +4157,7 @@
   function noteRefusal(status) {   // TomTom refused (key or free limit): reroutes use the free route for a while
     if (status === 403 || status === 429) ttRefusedUntil = Date.now() + TT_REFUSED_MS;
   }
-  function fastReset() { awayRun = null; wrongRun = null; fastSince = 0; prevOff = null; agreeN = 0; }
+  function fastReset() { awayRun = null; wrongRun = null; turnN = 0; fastSince = 0; prevOff = null; agreeN = 0; }
   // GPS direction is only trusted when the car is clearly moving and the fix is accurate
   function trustedHeading(c) {
     return !!c && typeof c.speed === 'number' && c.speed >= FAST_MIN_SPEED &&
@@ -4179,8 +4184,23 @@
     }
     return { off: off, diff: nearDiff == null ? offDiff : nearDiff, agrees: agrees };
   }
-  // True when the GPS direction shows the car has left the route: moving steadily away at an angle to it,
-  // or driving the wrong way along it
+  // the point `m` metres along the route
+  function pointAlong(m) {
+    var i = 0;
+    while (i < routePts.length - 2 && routeCum[i + 1] < m) i++;
+    var a = routePts[i], b = routePts[i + 1], len = routeCum[i + 1] - routeCum[i];
+    var t = len ? Math.max(0, Math.min(1, (m - routeCum[i]) / len)) : 0;
+    return { lat: a.lat + (b.lat - a.lat) * t, lng: a.lon + (b.lon - a.lon) * t };
+  }
+  // True when the car points well away from where the route goes from the spot the car is level with
+  function turnedOff(lat, lon, c) {
+    if (c.accuracy > TURN_ACC_M) return false;
+    var car = carOnRoute(lat, lon), total = routeCum[routeCum.length - 1];
+    if (!car || total - car.along < TURN_AHEAD_M) return false;
+    return angDiff(c.heading, bearing(pointAlong(car.along), pointAlong(car.along + TURN_AHEAD_M))) > TURN_DEG;
+  }
+  // True when the GPS direction shows the car has left the route: turned a way the route does not go, moving steadily
+  // away at an angle to it, or driving the wrong way along it
   function fastCheck(lat, lon, c, stamp) {
     if (stamp === lastFixStamp) return false;          // the same fix again
     if (lastFixStamp && stamp - lastFixStamp > FAST_FIX_GAP_MS) fastReset();
@@ -4192,7 +4212,7 @@
     if (agreeN >= 2) { armed = true; unarmedReroutes = 0; }
     var was = prevOff;
     prevOff = r.off;
-    if (!armed || distM(lat, lon, toPt.lat, toPt.lng) <= FAST_DEST_M) { awayRun = null; wrongRun = null; fastSince = 0; return false; }
+    if (!armed || distM(lat, lon, toPt.lat, toPt.lng) <= FAST_DEST_M) { awayRun = null; wrongRun = null; turnN = 0; fastSince = 0; return false; }
     var before = awayRun ? awayRun.last : was;
     if (r.off > AWAY_M && r.diff > AWAY_DEG && before != null && r.off > before) {
       if (!awayRun) awayRun = { n: 0, first: r.off };
@@ -4202,7 +4222,9 @@
     if (r.diff > WRONG_DEG) {
       if (!wrongRun) wrongRun = { at: stamp, lat: lat, lon: lon };
     } else wrongRun = null;
-    fastSince = awayRun || wrongRun ? (fastSince || stamp) : 0;
+    turnN = r.off > TURN_M && was != null && r.off > was && turnedOff(lat, lon, c) ? turnN + 1 : 0;
+    fastSince = awayRun || wrongRun || turnN ? (fastSince || stamp) : 0;
+    if (turnN >= TURN_FIXES) return true;
     if (awayRun && awayRun.n >= AWAY_FIXES && awayRun.last - awayRun.first >= AWAY_RISE_M) return true;
     return !!wrongRun && stamp - wrongRun.at >= WRONG_MS && distM(wrongRun.lat, wrongRun.lon, lat, lon) >= WRONG_MOVE_M;
   }
@@ -4372,11 +4394,11 @@
       // drive log: why, and where in words (the log never holds coordinates): how far along the route, the street the car
       // is on and the street the route wanted next, so a needless reroute can be told from a real one
       var along = routeCum && routeCum.length ? Math.round(updProgAlong(lat, lon) / 100) / 10 : null;
-      dlog('reroute: ' + (fast ? (wrongRun ? 'driving the wrong way along the route' : 'moving away from the route') : 'off the route for ' + Math.round((now - offSince) / 1000) + ' s') +
+      dlog('reroute: ' + (fast ? (turnN >= TURN_FIXES ? 'turned off the route' : wrongRun ? 'driving the wrong way along the route' : 'moving away from the route') : 'off the route for ' + Math.round((now - offSince) / 1000) + ' s') +
            ', ' + (min < OFF_ROUTE_M ? 'under ' + OFF_ROUTE_M : Math.round(min)) + ' m off' + (along != null ? ', ' + along + ' km into the route' : '') +
            ', on ' + (streetShown || 'an unnamed road') + ', route next: ' + (steps && steps[stepIdx] && steps[stepIdx].name ? steps[stepIdx].name : '?') +
            ', ' + (lastKmh != null ? Math.round(lastKmh) : '?') + ' km/h, GPS +-' + (coords && coords.accuracy != null ? Math.round(coords.accuracy) : '?') + ' m, try ' + unarmedReroutes);
-      fastSince = 0; awayRun = null; wrongRun = null;
+      fastSince = 0; awayRun = null; wrongRun = null; turnN = 0;
       setStatus('Rerouting…');
       drawRoute(L.latLng(lat, lon), toPt, true);
     }
