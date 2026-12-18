@@ -1796,7 +1796,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v104', YB_WEB_SEQ = 71;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v105', YB_WEB_SEQ = 72;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -3586,6 +3586,19 @@
   }
 
   // TomTom answer -> same shape the OSRM route has, so drawing + voice are shared
+  // v105: what TomTom said about traffic on a route, one line in the drive log (no coordinates), at most one per 20 s
+  var lastTLog = 0;
+  function dash(v) { return v == null ? '-' : v; }
+  function trafficLog(n, mc, drawn, sm) {
+    var now = Date.now();
+    if (now - lastTLog < 20000) return;
+    lastTLog = now;
+    try {
+      ybd('traffic: ' + n + ' stretches (unknown ' + mc[0] + ', minor ' + mc[1] + ', moderate ' + mc[2] + ', major ' + mc[3] + ', closed ' + mc[4] + '), drawn ' + drawn +
+        ', delay ' + (sm.trafficDelayInSeconds || 0) + ' s, time ' + dash(sm.travelTimeInSeconds) + ' s, no traffic ' + dash(sm.noTrafficTravelTimeInSeconds) +
+        ' s, history ' + dash(sm.historicTrafficTravelTimeInSeconds) + ' s, live ' + dash(sm.liveTrafficIncidentsTravelTimeInSeconds) + ' s, ' + dash(sm.lengthInMeters) + ' m');
+    } catch (e) {}
+  }
   function fromTomTom(r) {
     var coords = [];
     (r.legs || []).forEach(function (l) {
@@ -3602,13 +3615,17 @@
     if (coords.length && steps[steps.length - 1].maneuver.type !== 'arrive') {
       steps.push({ maneuver: { type: 'arrive', location: coords[coords.length - 1] }, name: '' });
     }
-    var tsec = [];
+    var tsec = [], secAll = 0, mc = [0, 0, 0, 0, 0];
     (r.sections || []).forEach(function (x) {
-      if (x.sectionType === 'TRAFFIC' && x.magnitudeOfDelay > 0) {
-        tsec.push({ s: x.startPointIndex, e: x.endPointIndex, mag: x.magnitudeOfDelay });
-      }
+      if (x.sectionType !== 'TRAFFIC') return;
+      secAll++;
+      var mg = x.magnitudeOfDelay || 0;
+      if (mg >= 0 && mg <= 4) mc[mg]++;
+      // v105: a jam TomTom gives no delay size for (unknown, 0) is drawn too (it was dropped before)
+      if (mg > 0 || x.simpleCategory === 'JAM') tsec.push({ s: x.startPointIndex, e: x.endPointIndex, mag: mg });
     });
     var sm = r.summary || {};
+    trafficLog(secAll, mc, tsec.length, sm);
     return {
       tsec: tsec,            // jam stretches along the route (TomTom only); [] = flowing
       geometry: { coordinates: coords },
@@ -3699,7 +3716,7 @@
       if (x.e <= from) return;
       var part = latlngs.slice(Math.max(x.s, from), x.e + 1);
       if (part.length < 2) return;
-      var col = x.mag === 1 ? '#eab308' : x.mag === 2 ? '#f97316' : x.mag === 3 ? '#dc2626' : '#7f1d1d';
+      var col = x.mag <= 1 ? '#eab308' : x.mag === 2 ? '#f97316' : x.mag === 3 ? '#dc2626' : '#7f1d1d';
       L.polyline(part, { color: col, weight: 8, opacity: 1 }).addTo(group);
     });
   }
@@ -3739,7 +3756,11 @@
     routeLine = addRouteLine(routeOpts[routeSel]);
     lastTrimIdx = 0;
     if (routeIdx > 0) trimRouteLine();
+    // v105: the road-by-road traffic colours lie on top of the route line
+    // (3D map only: Leaflet has its own layer level for them; the jam colours are then put back above the tiles)
+    if (GL && trafficLayer) { try { map.removeLayer(trafficLayer); } catch (e) {} trafficLayer = null; }
     updateTrafficUi();
+    if (GL && routeLine && routeLine._extra) { try { map.removeLayer(routeLine._extra); routeLine._extra.addTo(map); } catch (e) {} }
   }
 
   // Make the chosen route the active one: path for off-route checks, voice steps, trip text
@@ -4575,14 +4596,19 @@
     var key = getKey();
     trafficBtn.classList.toggle('hidden', !key);
     trafficBtn.classList.toggle('on', trafficOn && !!key);
-    // road-by-road traffic tiles only when there is no route; with a route the line itself shows traffic
-    var rt = routeOpts[routeSel];
-    var want = !!key && trafficOn && !(rt && rt.tsec);
+    // v105: road-by-road traffic tiles also with a route (on top of the route line): TomTom's route answer only marks
+    // jams it counts as delays, the flow map also shows roads that are merely slow. Drive 18 Dec: green route, Google showed traffic
+    var want = !!key && trafficOn;
     if (trafficLayer && (!want || trafficLayer._ybKey !== key)) { map.removeLayer(trafficLayer); trafficLayer = null; }
     if (want && !trafficLayer) {
-      trafficLayer = L.tileLayer('https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=' + encodeURIComponent(key), {
-        maxZoom: 19, opacity: 0.85
-      }).addTo(map);
+      var tlOpts = { maxZoom: 19, opacity: 0.85 };
+      if (map.createPane) {   // Leaflet map: own layer level above the route line (the 3D map orders layers by when they were added)
+        try {
+          if (!map.getPane('ybflow')) { var fp = map.createPane('ybflow'); fp.style.zIndex = 450; fp.style.pointerEvents = 'none'; }
+          tlOpts.pane = 'ybflow';
+        } catch (e) {}
+      }
+      trafficLayer = L.tileLayer('https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=' + encodeURIComponent(key), tlOpts).addTo(map);
       trafficLayer._ybKey = key;
     }
   }
