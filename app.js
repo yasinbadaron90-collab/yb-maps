@@ -763,7 +763,7 @@
   // the car was on). Now the road the car is on (nearest road within 15 m running its way, from the roads kept on the phone)
   // is compared with the route: if fewer than 2 of 6 route points around the car lie within 9 m of that road, the car is on
   // a road the route does not use. 2 fixes and 12 m driven, and more than 10 m from the route line, then the route is worked out again.
-  var OTHER_FIXES = 2, OTHER_MOVE_M = 12, OTHER_ON_M = 9, OTHER_WAY_M = 15, OTHER_DEG = 40, OTHER_ACC_M = 12, OTHER_OFF_M = 10;
+  var OTHER_FIXES = 3, OTHER_MOVE_M = 25, OTHER_JUNC_M = 150, OTHER_ON_M = 9, OTHER_WAY_M = 15, OTHER_DEG = 40, OTHER_ACC_M = 12, OTHER_OFF_M = 10;
   var otherRun = null;
   var KEPT_M = 100;
   var FAST_DEST_M = 150, TURNED_AGAIN_DEG = 60, TT_REFUSED_MS = 1800000;
@@ -1796,7 +1796,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v103', YB_WEB_SEQ = 70;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v104', YB_WEB_SEQ = 71;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -4222,6 +4222,13 @@
     if (!best) return null;
     var car = carOnRoute(lat, lon);
     if (!car) return null;
+    // v103b (18 Dec log, Jan Smuts Drive 59 km/h, 120 m before the Twelfth Avenue turn: "on a different road", a needless reroute):
+    // roads split into turn lanes and slip roads just before a junction, so the rule waits until the next turn is behind the car
+    var st = steps && steps[stepIdx];
+    if (st && st.type !== 'arrive' && st.type !== 'stop') {
+      if (st.alGen !== routeGen) { var q = projectOn(routePts, routeCum, st.lat, st.lon, 0, 0); st.alGen = routeGen; st.al = q && q.off < 80 ? q.along : null; }
+      if (st.al != null && st.al >= car.along - 5 && st.al - car.along < OTHER_JUNC_M) return false;
+    }
     if (car.off <= OTHER_OFF_M) return false;   // within 10 m of the route line: on its road (the other carriageway or a split way is not "another road")
     var total = routeCum[routeCum.length - 1], hit = 0, n = 0;
     [-15, -5, 5, 15, 25, 35].forEach(function (o) {
