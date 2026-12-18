@@ -753,12 +753,18 @@
   var FAST_MIN_SPEED = 4, FAST_ACC_M = 25, FAST_FIX_GAP_MS = 2500, FAST_GAP_MS = 5000, REROUTE_FAIL_MS = 10000;
   var AGREE_M = 25, AGREE_DEG = 45, NEAR_SEG_M = 50;
   var AWAY_M = 25, AWAY_DEG = 15, AWAY_FIXES = 3, AWAY_RISE_M = 5;
-  var WRONG_DEG = 135, WRONG_MS = 3000, WRONG_MOVE_M = 25;
+  var WRONG_DEG = 135, WRONG_MS = 1500, WRONG_MOVE_M = 10;   // v103: was 3000 ms and 25 m
   // v102: a turn the route did not ask for (or a turn missed) acts as soon as the car is TURN_M off the line and pointing
   // TURN_DEG away from where the route goes next. Before, driving straight past a turn took 7-14 s: the road behind still
   // counted as "running along the route" until the car was 50 m away.
   var TURN_M = 20, TURN_DEG = 40, TURN_ACC_M = 15, TURN_AHEAD_M = 25, TURN_FIXES = 2;
   var turnN = 0;
+  // v103: driving on a side or parallel road within 50 m of the route looked like "on the route" (nothing measured which road
+  // the car was on). Now the road the car is on (nearest road within 15 m running its way, from the roads kept on the phone)
+  // is compared with the route: if fewer than 2 of 6 route points around the car lie within 9 m of that road, the car is on
+  // a road the route does not use. 2 fixes and 12 m driven, and more than 10 m from the route line, then the route is worked out again.
+  var OTHER_FIXES = 2, OTHER_MOVE_M = 12, OTHER_ON_M = 9, OTHER_WAY_M = 15, OTHER_DEG = 40, OTHER_ACC_M = 12, OTHER_OFF_M = 10;
+  var otherRun = null;
   var KEPT_M = 100;
   var FAST_DEST_M = 150, TURNED_AGAIN_DEG = 60, TT_REFUSED_MS = 1800000;
 
@@ -1790,7 +1796,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v102', YB_WEB_SEQ = 69;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v103', YB_WEB_SEQ = 70;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -4157,7 +4163,7 @@
   function noteRefusal(status) {   // TomTom refused (key or free limit): reroutes use the free route for a while
     if (status === 403 || status === 429) ttRefusedUntil = Date.now() + TT_REFUSED_MS;
   }
-  function fastReset() { awayRun = null; wrongRun = null; turnN = 0; fastSince = 0; prevOff = null; agreeN = 0; }
+  function fastReset() { awayRun = null; wrongRun = null; turnN = 0; otherRun = null; fastSince = 0; prevOff = null; agreeN = 0; }
   // GPS direction is only trusted when the car is clearly moving and the fix is accurate
   function trustedHeading(c) {
     return !!c && typeof c.speed === 'number' && c.speed >= FAST_MIN_SPEED &&
@@ -4192,6 +4198,41 @@
     var t = len ? Math.max(0, Math.min(1, (m - routeCum[i]) / len)) : 0;
     return { lat: a.lat + (b.lat - a.lat) * t, lng: a.lon + (b.lon - a.lon) * t };
   }
+  function wayDistM(w, lat, lon) {
+    var p = { lat: lat, lon: lon }, m = Infinity;
+    for (var i = 0; i < w.geometry.length - 1; i++) { var d = distToSegM(p, w.geometry[i], w.geometry[i + 1]); if (d < m) m = d; }
+    return m;
+  }
+  // true = on a road the route does not use here, false = on the route's road, null = cannot tell (no road data, GPS drift)
+  function onOtherRoad(lat, lon, c) {
+    if (c.accuracy > OTHER_ACC_M) return null;
+    var ways = roadsHere(lat, lon);
+    if (!ways) return null;
+    var p = { lat: lat, lon: lon }, best = null, bestD = OTHER_WAY_M;
+    ways.forEach(function (w) {
+      if (!nearBB(w, lat, lon, OTHER_WAY_M)) return;
+      for (var i = 0; i < w.geometry.length - 1; i++) {
+        var g0 = w.geometry[i], g1 = w.geometry[i + 1], d = distToSegM(p, g0, g1);
+        if (d >= bestD) continue;
+        var b = bearing({ lat: g0.lat, lng: g0.lon }, { lat: g1.lat, lng: g1.lon });
+        if (Math.min(angDiff(b, c.heading), angDiff(b + 180, c.heading)) > OTHER_DEG) continue;
+        bestD = d; best = w;
+      }
+    });
+    if (!best) return null;
+    var car = carOnRoute(lat, lon);
+    if (!car) return null;
+    if (car.off <= OTHER_OFF_M) return false;   // within 10 m of the route line: on its road (the other carriageway or a split way is not "another road")
+    var total = routeCum[routeCum.length - 1], hit = 0, n = 0;
+    [-15, -5, 5, 15, 25, 35].forEach(function (o) {
+      var m = car.along + o;
+      if (m < 0 || m > total) return;
+      n++;
+      var q = pointAlong(m);
+      if (wayDistM(best, q.lat, q.lng) <= OTHER_ON_M) hit++;
+    });
+    return n < 3 ? null : hit < 2;
+  }
   // True when the car points well away from where the route goes from the spot the car is level with
   function turnedOff(lat, lon, c) {
     if (c.accuracy > TURN_ACC_M) return false;
@@ -4209,10 +4250,10 @@
     var r = routeDirection(lat, lon, c.heading);
     if (r.off === Infinity) { fastReset(); return false; }
     agreeN = r.agrees ? agreeN + 1 : 0;
-    if (agreeN >= 2) { armed = true; unarmedReroutes = 0; }
+    if (agreeN >= 2) { armed = true; if (r.off <= OTHER_OFF_M) unarmedReroutes = 0; }   // v103: on a parallel road 10-25 m away the retry back-off stays
     var was = prevOff;
     prevOff = r.off;
-    if (!armed || distM(lat, lon, toPt.lat, toPt.lng) <= FAST_DEST_M) { awayRun = null; wrongRun = null; turnN = 0; fastSince = 0; return false; }
+    if (!armed || distM(lat, lon, toPt.lat, toPt.lng) <= FAST_DEST_M) { awayRun = null; wrongRun = null; turnN = 0; otherRun = null; fastSince = 0; return false; }
     var before = awayRun ? awayRun.last : was;
     if (r.off > AWAY_M && r.diff > AWAY_DEG && before != null && r.off > before) {
       if (!awayRun) awayRun = { n: 0, first: r.off };
@@ -4223,8 +4264,12 @@
       if (!wrongRun) wrongRun = { at: stamp, lat: lat, lon: lon };
     } else wrongRun = null;
     turnN = r.off > TURN_M && was != null && r.off > was && turnedOff(lat, lon, c) ? turnN + 1 : 0;
-    fastSince = awayRun || wrongRun || turnN ? (fastSince || stamp) : 0;
-    if (turnN >= TURN_FIXES) return true;
+    var oo = onOtherRoad(lat, lon, c);
+    if (oo === true) { if (!otherRun) otherRun = { n: 0, lat: lat, lon: lon }; otherRun.n++; }
+    else if (oo === false) otherRun = null;
+    var otherDue = !!otherRun && otherRun.n >= OTHER_FIXES && distM(otherRun.lat, otherRun.lon, lat, lon) >= OTHER_MOVE_M;
+    fastSince = awayRun || wrongRun || turnN || otherRun ? (fastSince || stamp) : 0;
+    if (turnN >= TURN_FIXES || otherDue) return true;
     if (awayRun && awayRun.n >= AWAY_FIXES && awayRun.last - awayRun.first >= AWAY_RISE_M) return true;
     return !!wrongRun && stamp - wrongRun.at >= WRONG_MS && distM(wrongRun.lat, wrongRun.lon, lat, lon) >= WRONG_MOVE_M;
   }
@@ -4394,11 +4439,11 @@
       // drive log: why, and where in words (the log never holds coordinates): how far along the route, the street the car
       // is on and the street the route wanted next, so a needless reroute can be told from a real one
       var along = routeCum && routeCum.length ? Math.round(updProgAlong(lat, lon) / 100) / 10 : null;
-      dlog('reroute: ' + (fast ? (turnN >= TURN_FIXES ? 'turned off the route' : wrongRun ? 'driving the wrong way along the route' : 'moving away from the route') : 'off the route for ' + Math.round((now - offSince) / 1000) + ' s') +
+      dlog('reroute: ' + (fast ? (turnN >= TURN_FIXES ? 'turned off the route' : otherRun && otherRun.n >= OTHER_FIXES ? 'on a different road than the route' : wrongRun ? 'driving the wrong way along the route' : 'moving away from the route') : 'off the route for ' + Math.round((now - offSince) / 1000) + ' s') +
            ', ' + (min < OFF_ROUTE_M ? 'under ' + OFF_ROUTE_M : Math.round(min)) + ' m off' + (along != null ? ', ' + along + ' km into the route' : '') +
            ', on ' + (streetShown || 'an unnamed road') + ', route next: ' + (steps && steps[stepIdx] && steps[stepIdx].name ? steps[stepIdx].name : '?') +
            ', ' + (lastKmh != null ? Math.round(lastKmh) : '?') + ' km/h, GPS +-' + (coords && coords.accuracy != null ? Math.round(coords.accuracy) : '?') + ' m, try ' + unarmedReroutes);
-      fastSince = 0; awayRun = null; wrongRun = null; turnN = 0;
+      fastSince = 0; awayRun = null; wrongRun = null; turnN = 0; otherRun = null;
       setStatus('Rerouting…');
       drawRoute(L.latLng(lat, lon), toPt, true);
     }
