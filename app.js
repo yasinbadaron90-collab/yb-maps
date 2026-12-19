@@ -1796,7 +1796,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v105', YB_WEB_SEQ = 72;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v106', YB_WEB_SEQ = 73;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -4598,7 +4598,8 @@
     trafficBtn.classList.toggle('on', trafficOn && !!key);
     // v105: road-by-road traffic tiles also with a route (on top of the route line): TomTom's route answer only marks
     // jams it counts as delays, the flow map also shows roads that are merely slow. Drive 18 Dec: green route, Google showed traffic
-    var want = !!key && trafficOn;
+    // v106: no road-by-road tiles at all: traffic shows only on the route you are taking (coloured line); Yasin 19 Dec
+    var want = false;
     if (trafficLayer && (!want || trafficLayer._ybKey !== key)) { map.removeLayer(trafficLayer); trafficLayer = null; }
     if (want && !trafficLayer) {
       var tlOpts = { maxZoom: 19, opacity: 0.85 };
@@ -4670,7 +4671,7 @@
   function glPad(on) { var vw = window.innerWidth, vh = window.innerHeight; return { top: on ? Math.round(vh * (vw > vh ? 0.1 : 0.2)) : 0, bottom: 0, left: 0, right: 0 }; }
   function glApplyRotation() {          // v82: the 3D map turns and tilts by itself; nothing to rotate with CSS
     var want = wantRot();
-    compassEl.classList.toggle('hidden', !routePts);
+    compassEl.classList.remove('hidden');   // v106: map direction button always on the map
     compassEl.classList.toggle('on', !northLock);
     compassEl.setAttribute('aria-pressed', northLock ? 'false' : 'true');
     document.getElementById('attrib').classList.remove('hidden');
@@ -4687,7 +4688,7 @@
   function applyRotation() {
     if (GL) return glApplyRotation();
     var want = wantRot();
-    compassEl.classList.toggle('hidden', !routePts);
+    compassEl.classList.remove('hidden');   // v106: map direction button always on the map
     compassEl.classList.toggle('on', !northLock);
     compassEl.setAttribute('aria-pressed', northLock ? 'false' : 'true');
     document.getElementById('attrib').classList.toggle('hidden', !want);
