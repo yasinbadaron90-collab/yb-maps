@@ -1796,7 +1796,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v106', YB_WEB_SEQ = 73;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v107', YB_WEB_SEQ = 74;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -4796,10 +4796,14 @@
 
     // heading: GPS heading when moving, else bearing from last position, else keep
     var moving = c.speed != null && c.speed >= HEADING_MIN_SPEED;
+    // v107: crawling or stopped (under 9 km/h) the GPS heading and speed are noise: the arrow swung left and right (video 19 Dec).
+    // Under 2.5 m/s the arrow only turns when the new direction is within 60 degrees of the one it shows
+    var slowNoise = function (h) { return c.speed < 2.5 && Math.abs(((h - shownHeading) % 360 + 540) % 360 - 180) > 60; };
     if (moving && c.heading != null && !isNaN(c.heading)) {
-      setHeading(c.heading);
+      if (!slowNoise(c.heading)) setHeading(c.heading);
     } else if (moving && prevPos && distM(prevPos.lat, prevPos.lng, latlng.lat, latlng.lng) > 3) {
-      setHeading(bearing(prevPos, latlng));
+      var bb = bearing(prevPos, latlng);
+      if (!slowNoise(bb)) setHeading(bb);
     }
     if (moving || !prevPos) prevPos = latlng;
 
@@ -4807,6 +4811,9 @@
     // last fix, so the arrow stays put on screen and the road scrolls smoothly (before: the arrow jumped at once and the
     // map eased after it, which looked like a bounce with the route line lagging behind the arrow). A gap over 2.5 s or a
     // jump over 150 m (screen was off, GPS came back) snaps instead.
+    // v107: stopped (under 1 m/s): a fix that wanders less than the GPS error from where the arrow stands does not move the arrow or the map; crawling (1 to 2.5 m/s): the same for a wander under 4 m
+    var holdPos = !!(marker && lastMoveLL && c.speed != null && c.speed < 2.5 && distM(lastMoveLL.lat, lastMoveLL.lng, latlng.lat, latlng.lng) < (c.speed < 1 ? Math.max(10, (c.accuracy || 0) * 0.6) : 4));
+    if (holdPos) latlng = lastMoveLL;
     var nowT = Date.now(), gapMs = nowT - lastMoveT, glideS = 0;
     if (marker && lastMoveLL && gapMs < 2500 && distM(lastMoveLL.lat, lastMoveLL.lng, latlng.lat, latlng.lng) < 150) glideS = Math.min(1.5, Math.max(0.4, gapMs / 1000));
     lastMoveT = nowT; lastMoveLL = latlng;
@@ -4832,7 +4839,7 @@
     firstFix = false;
 
     if (gpsStatus) { gpsStatus = false; setStatus(''); }
-    lookupLimit(c.latitude, c.longitude, moving);
+    lookupLimit(latlng.lat, latlng.lng, moving);   // v107: the held position while stopped, so the road-name pill stops swapping
     fetchCams(c.latitude, c.longitude);
     checkCams(c.latitude, c.longitude, c.speed, kmh);
     checkRoute(c.latitude, c.longitude, c, pos.timestamp);
