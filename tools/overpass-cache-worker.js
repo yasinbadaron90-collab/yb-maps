@@ -1,5 +1,6 @@
 // YB Maps Overpass cache. POST /api/interpreter with the same body the app sends (data=<query>).
-// Answers are kept 24 h at Cloudflare, keyed by the query. Misses are asked of four public Overpass servers
+// v1.2: answers are kept in Workers KV (binding CACHE), keyed by the query; Cloudflare's own cache does nothing on workers.dev.
+// A kept answer is always served at once; one older than 24 h is refreshed in the background. Kept 30 days. Misses are asked of four public Overpass servers
 // (staggered, first good answer wins). Errors are never kept. No keys, no logs of the query.
 const UP = [
   'https://overpass-api.de/api/interpreter',
@@ -8,8 +9,8 @@ const UP = [
   'https://overpass.private.coffee/api/interpreter'
 ];
 // overpass-api.de refuses requests with no User-Agent of their own (since April 2026); a Worker sends none unless set.
-const UA = 'yb-maps-cache/1.1 (+https://yasinbadaron90-collab.github.io/yb-maps/)';
-const TTL = 86400, MAX_BODY = 24000, STAGGER_MS = 1500, UP_TIMEOUT_MS = 40000;
+const UA = 'yb-maps-cache/1.3 (+https://yasinbadaron90-collab.github.io/yb-maps/)';
+const TTL = 86400, KEEP = 2592000, MAX_BODY = 24000, STAGGER_MS = 1500, UP_TIMEOUT_MS = 40000;
 const ORIGINS = ['https://yasinbadaron90-collab.github.io', 'https://localhost', 'http://localhost', 'capacitor://localhost'];
 
 function cors(req) {
@@ -50,6 +51,13 @@ function firstGood(body) {
     });
   });
 }
+// v1.3: the 500 m live-GPS road query is never stored (unique key each time, would burn the 1000 KV writes/day)
+async function refill(env, key, q) {
+  const t = await firstGood(q);
+  if (q.indexOf('around:500,') < 0) try { await env.CACHE.put(key, JSON.stringify({ t: t, at: Date.now() }), { expirationTtl: KEEP }); } catch (e) {}
+  return t;
+}
+
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
@@ -61,13 +69,17 @@ export default {
     const m = /^data=(.*)$/s.exec(raw);
     let q; try { q = m ? decodeURIComponent(m[1].replace(/\+/g, ' ')) : ''; } catch (e) { q = ''; }
     if (!q.startsWith('[out:json]')) return reply(req, 400, '{"error":"bad query"}');
-    const key = new Request('https://yb-maps-cache.invalid/ov/' + await sha(q));
-    const cache = caches.default;
-    const hit = await cache.match(key);
-    if (hit) return reply(req, 200, await hit.text(), { 'X-Cache': 'HIT' });
+    const key = 'ov:' + await sha(q);
+    let hit = null;
+    try { hit = await env.CACHE.get(key, 'json'); } catch (e) { hit = null; }
+    if (hit && typeof hit.t === 'string') {
+      if (Date.now() - (hit.at || 0) > TTL * 1000) ctx.waitUntil(refill(env, key, q).catch(() => {}));
+      return reply(req, 200, hit.t, { 'X-Cache': 'HIT' });
+    }
+    const pr = refill(env, key, q);
+    ctx.waitUntil(pr.catch(() => {}));
     try {
-      const t = await firstGood(q);
-      ctx.waitUntil(cache.put(key, new Response(t, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=' + TTL } })));
+      const t = await pr;
       return reply(req, 200, t, { 'X-Cache': 'MISS' });
     } catch (e) {
       return reply(req, 502, '{"error":"data servers busy"}');
