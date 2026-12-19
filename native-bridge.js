@@ -462,10 +462,9 @@
       own('Search', '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>', function () { closeMenu(); if (to) to.focus(); });
       moved('here', 'My location');
       own('Change start', '<path d="M12 21s-6-5.5-6-10a6 6 0 1112 0c0 4.5-6 10-6 10z"/><circle cx="12" cy="11" r="2"/>', function () { closeMenu(); forced = true; bar.classList.remove('fromdef'); if (from) { from.focus(); from.select && from.select(); } });
-      moved('compass', 'Map direction');
       moved('cog', 'Settings');
       var col = document.createElement('div'); col.id = 'yb-col';
-      ['traffic', 'recenter'].forEach(function (id) { var e = document.getElementById(id); if (e) col.appendChild(e); });
+      ['compass', 'traffic', 'recenter'].forEach(function (id) { var e = document.getElementById(id); if (e) col.appendChild(e); });
       var card = document.querySelector('.card'); if (card) col.appendChild(card);
       col.appendChild(fab);
       body.appendChild(menu); body.appendChild(col);
