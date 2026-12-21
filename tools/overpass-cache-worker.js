@@ -9,13 +9,13 @@ const UP = [
   'https://overpass.private.coffee/api/interpreter'
 ];
 // overpass-api.de refuses requests with no User-Agent of their own (since April 2026); a Worker sends none unless set.
-const UA = 'yb-maps-cache/1.3 (+https://yasinbadaron90-collab.github.io/yb-maps/)';
+const UA = 'yb-maps-cache/1.4 (+https://yasinbadaron90-collab.github.io/yb-maps/)';
 const TTL = 86400, KEEP = 2592000, MAX_BODY = 24000, STAGGER_MS = 1500, UP_TIMEOUT_MS = 40000;
 const ORIGINS = ['https://yasinbadaron90-collab.github.io', 'https://localhost', 'http://localhost', 'capacitor://localhost'];
 
 function cors(req) {
   const o = req.headers.get('Origin') || '';
-  const h = { 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '86400' };
+  const h = { 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Expose-Headers': 'X-Cache, X-Why', 'Access-Control-Max-Age': '86400' };
   if (ORIGINS.includes(o)) h['Access-Control-Allow-Origin'] = o;
   return h;
 }
@@ -38,7 +38,7 @@ function ask(url, body, ctl) {
 }
 function firstGood(body) {
   return new Promise((resolve, reject) => {
-    const ctls = [], timers = []; let fails = 0, done = false;
+    const ctls = [], timers = []; let fails = 0, done = false; const why = [];
     const end = () => { timers.forEach(clearTimeout); ctls.forEach(c => { try { c.abort(); } catch (e) {} }); };
     UP.forEach((u, i) => {
       timers.push(setTimeout(() => {
@@ -46,7 +46,7 @@ function firstGood(body) {
         const ctl = new AbortController(); ctls.push(ctl);
         const to = setTimeout(() => ctl.abort(), UP_TIMEOUT_MS); timers.push(to);
         ask(u, body, ctl).then(t => { if (!done) { done = true; end(); resolve(t); } },
-          () => { if (!done && ++fails >= UP.length) { done = true; end(); reject(new Error('all failed')); } });
+          (e) => { why.push((i + 1) + ':' + String((e && e.message) || 'x').slice(0, 20)); if (!done && ++fails >= UP.length) { done = true; end(); reject(new Error(why.join(','))); } });
       }, i * STAGGER_MS));
     });
   });
@@ -82,7 +82,7 @@ export default {
       const t = await pr;
       return reply(req, 200, t, { 'X-Cache': 'MISS' });
     } catch (e) {
-      return reply(req, 502, '{"error":"data servers busy"}');
+      return reply(req, 502, '{"error":"data servers busy"}', { 'X-Why': String((e && e.message) || '').replace(/[^ -~]/g, '').slice(0, 120) });
     }
   }
 };
