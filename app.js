@@ -288,6 +288,7 @@
     o.signal = ctl.signal;
     function done() { clearTimeout(timer); if (outer) outer.removeEventListener('abort', abort); }
     return fetch(url, o).then(function (r) {
+      if (o.hdr) { try { o.hdr(r); } catch (e) {} }   // v109: lets the caller read the cache's X-Cache / X-Why header
       if (!r.ok) { var e = new Error('server ' + r.status); e.status = r.status; throw e; }
       return r.json();
     }).then(function (d) { done(); return d; }, function (e) { done(); throw e; });
@@ -312,9 +313,10 @@
       var n = 0, fails = 0, done = false, ctls = [], timer = null;
       function launch() {
         if (done || n >= order.length) return;
-        var i = order[n++], ctl = new AbortController();
+        var i = order[n++], ctl = new AbortController(), t0 = Date.now(), xc = '';
         ctls.push(ctl);
         fetchJson(OVERPASS_URLS[i], perServerMs, {
+          hdr: function (r) { xc = (r.headers.get('X-Cache') || '') + (r.headers.get('X-Why') ? ' ' + r.headers.get('X-Why') : ''); },   // v109: the cache Worker says HIT / MISS, or why it failed
           method: 'POST',
           body: 'data=' + encodeURIComponent(q),
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -323,6 +325,7 @@
           if (d && d.remark && /error/i.test(d.remark)) throw new Error('remark: ' + String(d.remark).slice(0, 60));
           if (done) return;
           done = true; clearTimeout(timer); ovBadUntil[i] = 0; ovDownN = 0; ovDownUntil = 0;
+          dlog('overpass server ' + (i + 1) + ' ok: ' + (xc || 'no cache header') + ', ' + (Date.now() - t0) + ' ms');   // v109
           ctls.forEach(function (c) { if (c !== ctl) c.abort(); });
           resolve(d);
         }).catch(function (e) {
@@ -332,7 +335,7 @@
           // missing) is left alone for 30 min, not 5: it will not mend within the drive
           var page = e && e.name === 'SyntaxError';
           ovBadUntil[i] = Date.now() + (slow ? 60000 : (page ? 1800000 : 300000));
-          dlog('overpass server ' + (i + 1) + ' failed: ' + String(e && (e.name + ' ' + e.message)).slice(0, 70));
+          dlog('overpass server ' + (i + 1) + ' failed: ' + String(e && (e.name + ' ' + e.message)).slice(0, 70) + ' after ' + (Date.now() - t0) + ' ms' + (xc ? ' [' + xc + ']' : ''));   // v109
           fails++;
           if (fails >= order.length) {
             done = true; clearTimeout(timer);
@@ -1796,7 +1799,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v108', YB_WEB_SEQ = 75;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v109', YB_WEB_SEQ = 76;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
