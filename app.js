@@ -263,8 +263,9 @@
     speak('Speed limit ' + val, 'info', 4000);
   }
   function showLimit(val, guess) {
-    if (val != null && val !== currentLimit) { sayLimit(val, guess); dlog('limit ' + val + (guess ? ' (guess)' : '') + (curWay ? ' on ' + curWay.name + ' (id ' + curWay.id + ')' : '')); }
+    if (val != null && val !== currentLimit) { sayLimit(val, guess); dlog('limit ' + val + (guess ? (limHeldNow ? ' (guess, held at the last number seen on this road)' : ' (guess)') : '') + (curWay ? ' on ' + curWay.name + ' (id ' + curWay.id + ')' : '')); }
     currentLimit = val;
+    limitHeldShown = !!guess && limHeldNow; limHeldNow = false;   // v110: a held guess is not a known limit for the camera hint
     limitEl.classList.toggle('guess', !!guess && val != null);
     if (val == null) {
       limitValEl.textContent = '?';
@@ -454,8 +455,27 @@
     return n >= need ? 60 : 100;
   }
   var curWay = null;               // the road the sign is currently reading from {id, name}
+  // v110 (21-23 Dec logs, Robert Sobukwe Road): OSM pieces of one road often carry no number, so a piece without one fell back to the
+  // "100 outside town" guess for a few seconds between pieces tagged 60 or 80. The last real (tagged or TomTom) number seen on each named
+  // road is kept; a guess that is HIGHER than it is held down to it while the car is still within 2 km of where it was seen (up to 15 min).
+  // Only for the same road name, so the N2 / Settlers Way (a different name) never lends its 120 to a side road, and a guess that is lower
+  // than the last real number is left alone. Still shown as a guess (dashed, never spoken).
+  var realLimits = {}, limHeldNow = false, limitHeldShown = false, HOLD_M = 2000, HOLD_MS = 900000;
+  function noteRealLimit(name, val, lat, lon) {
+    if (!name || val == null) return;
+    var now = Date.now();
+    realLimits[name] = { val: val, lat: lat, lon: lon, t: now };
+    var ks = Object.keys(realLimits);
+    if (ks.length > 30) ks.forEach(function (k) { if (now - realLimits[k].t > HOLD_MS) delete realLimits[k]; });
+  }
+  function heldGuess(name, guessVal, lat, lon) {
+    var r = name ? realLimits[name] : null;
+    if (!r || Date.now() - r.t > HOLD_MS || distM(r.lat, r.lon, lat, lon) > HOLD_M) return guessVal;
+    return r.val < guessVal ? r.val : guessVal;
+  }
 
   function pickLimit(lat, lon, moving) {
+    limHeldNow = false;
     var p = { lat: lat, lon: lon }, best = null, bestD = 30, bestB = 0;
     var ways = roadsHere(lat, lon);
     if (!ways) return;
@@ -474,6 +494,8 @@
     var cand = { id: best.id, name: best.tags.name || best.tags.ref || 'this road' };
     if (best.tags.name || best.tags.ref) showStreet(best.tags.name || best.tags.ref);   // an unnamed road changes nothing
     var guess = false;
+    limHeldNow = false;
+    var roadName = best.tags.name || best.tags.ref || null;
     var ov = lsGet(LIMOV_KEY, {})[best.id];
     if (ov == null && /^(motorway|trunk|primary)$/.test(best.tags.highway || '')) { var nk = String(best.tags.name || '').toLowerCase(); if (Object.prototype.hasOwnProperty.call(NAME_LIMITS, nk)) ov = NAME_LIMITS[nk]; }   // v79h: roads whose OSM pieces carry a wrong number (Settlers Way is 120 all along)
     var val = ov != null ? ov : wayLimit(best.tags, moving ? angDiff(bestB, heading) < 90 : null);
@@ -483,8 +505,13 @@
       if (val === undefined) {                               // answer pending
         if (curWay && curWay.id === best.id) return;         // same road as the sign: keep it
         val = null;                                          // a different road: show "?", never the old road's number
-      } else if (val == null) { val = legalDefault(best.tags, lat, lon); guess = true; }
+      } else if (val == null) {
+        val = legalDefault(best.tags, lat, lon); guess = true;
+        var hv = heldGuess(roadName, val, lat, lon);   // v110
+        if (hv !== val) { val = hv; limHeldNow = true; }
+      }
     }
+    if (!guess) noteRealLimit(roadName, val, lat, lon);   // v110
     if (currentLimit == null || (val === currentLimit && guess === limitGuess)) { limitPend = val; limitPendN = 0; limitGuess = guess; curWay = cand; showLimit(val, guess); return; }
     // a different value must win two fixes in a row before the sign changes (no flicker at junctions)
     if (val === limitPend) limitPendN++; else { limitPend = val; limitPendN = 1; }
@@ -1799,7 +1826,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v109', YB_WEB_SEQ = 76;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v110', YB_WEB_SEQ = 77;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -4579,7 +4606,7 @@
       if (!moving || d > CAM_WARN_M || camWarned[c.id]) return;
       if (angDiff(bearing(me, L.latLng(c.lat, c.lon)), heading) > 45) return; // not ahead of me
       camWarned[c.id] = true;
-      var lim = c.max != null ? c.max : currentLimit;
+      var lim = c.max != null ? c.max : (limitHeldShown ? null : currentLimit);   // v110: a held guess may be lower than the real limit
       var slow = lim != null && kmh != null && kmh > lim + 3;
       showWarn('Speed camera ahead', (Math.round(d / 50) * 50) + ' m' + (slow ? ' · slow down' : ''));
       if (Date.now() - camSaidAt < CAM_SAY_GAP_MS) { ybd('cam voice skipped, one said ' + Math.round((Date.now() - camSaidAt) / 1000) + 's ago'); return; }
