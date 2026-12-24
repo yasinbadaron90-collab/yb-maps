@@ -328,3 +328,6 @@ Not in any repo: the source exists only as `YB-Maps-Android-source-vNN.zip` that
 - `onOtherRoad`: the "different road" rule is off 500 m ahead of a fork step (OTHER_FORK_M) and 300 m after one (OTHER_FORK_BEHIND_M); other steps keep OTHER_JUNC_M 150 m.
 - Route start: `lastAccM` (GPS accuracy of the latest fix) is stored as `routeAskedAcc` when a route is applied; the v88 not-joined-yet window is NOJOIN_M + min(150, routeAskedAcc).
 - Not covered: 24 Dec 14:54 Stellenbosch Arterial reroute (about 2.5 km before its fork). Not driven on a phone.
+
+## v116: full-story drive log (OTA seq 83)
+Logging only, no behaviour change. New lines (never coordinates): `trip:` every 15 s on a route (km along, metres off, next/prev step with distance, speed, GPS accuracy, street, limit); `step passed`; `joined the route`; `route set`; the reroute line now ends with the same trip details plus heading, joined, route age, accuracy when asked, offSince, turnN, otherRun; `reroute held back` when the v115 fork/turn guard suppressed an "other road" reroute (15 s rate limit); speed sign lines carry the source (`[OSM maxspeed .. on ..]`, TomTom, guess) and `limit candidate` (4 s rate limit). Helpers stepWords, stepAlong, tripBits. Log cap 2500 lines, 600 chars a line. onOtherRoad guards now set `held` and return false at the end (same return values as v115).
