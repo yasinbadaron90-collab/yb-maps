@@ -415,7 +415,7 @@
   }
 
   var limitCache = null;           // {lat, lon, ways}
-  var limitFails = 0, limitPend = undefined, limitPendN = 0, limitGuess = false;
+  var limitFails = 0, limitPend = undefined, limitPendN = 0, limitGuess = false, limitPendAt = 0;   // v111: limitPendAt = when the pending value first showed up
   var ROAD_RE = '^(' + Object.keys(DRIVABLE).join('|') + ')$';
   // moving = true: ignore roads running across our heading (side streets, junction crossings)
   // The number for a road: maxspeed, else the direction-specific one, else the legal default named in
@@ -512,10 +512,13 @@
       }
     }
     if (!guess) noteRealLimit(roadName, val, lat, lon);   // v110
-    if (currentLimit == null || (val === currentLimit && guess === limitGuess)) { limitPend = val; limitPendN = 0; limitGuess = guess; curWay = cand; showLimit(val, guess); return; }
+    if (currentLimit == null || (val === currentLimit && guess === limitGuess)) { limitPend = val; limitPendN = 0; limitPendAt = Date.now(); limitGuess = guess; curWay = cand; showLimit(val, guess); return; }
     // a different value must win two fixes in a row before the sign changes (no flicker at junctions)
-    if (val === limitPend) limitPendN++; else { limitPend = val; limitPendN = 1; }
-    if (limitPendN >= 2) { limitGuess = guess; curWay = cand; showLimit(val, guess); }
+    // v111 (drive log 24 Dec: 60/80/60/80 within 3-10 s on Robert Sobukwe Road): the new number must also have held for a few
+    // seconds, longer when the new piece has no name (a short unnamed piece beside a named main road). The sign never waits when it shows "?".
+    var holdMs = val == null ? 0 : !roadName && curWay && curWay.name && curWay.name !== 'this road' ? 6000 : 3500;
+    if (val === limitPend) limitPendN++; else { limitPend = val; limitPendN = 1; limitPendAt = Date.now(); }
+    if (limitPendN >= 2 && Date.now() - limitPendAt >= holdMs) { limitGuess = guess; curWay = cand; showLimit(val, guess); }
   }
   function lookupLimit(lat, lon, moving) {
     var now = Date.now();
@@ -546,7 +549,7 @@
 
     var q = '[out:json][timeout:10];way(around:500,' + lat.toFixed(6) + ',' + lon.toFixed(6) +
             ')[highway~"' + ROAD_RE + '"];out tags geom;';
-    overpass(q, 15000)
+    overpass(q, 8000)   // v111: was 15000; a dead server cost 15 s before the next one answered (drive log 24 Dec)
       .then(function (data) {
         limitFails = 0;
         limitCache = {
@@ -783,7 +786,7 @@
   var FAST_MIN_SPEED = 4, FAST_ACC_M = 25, FAST_FIX_GAP_MS = 2500, FAST_GAP_MS = 5000, REROUTE_FAIL_MS = 10000;
   var AGREE_M = 25, AGREE_DEG = 45, NEAR_SEG_M = 50;
   var AWAY_M = 25, AWAY_DEG = 15, AWAY_FIXES = 3, AWAY_RISE_M = 5;
-  var WRONG_DEG = 135, WRONG_MS = 1500, WRONG_MOVE_M = 10;   // v103: was 3000 ms and 25 m
+  var WRONG_DEG = 135, WRONG_MS = 2500, WRONG_MOVE_M = 15, WRONG_MIN_KMH = 15;   // v103: 1500 ms / 10 m; v111: 2500 ms / 15 m and not below 15 km/h (a slow pick-up manoeuvre looked like wrong way)
   // v102: a turn the route did not ask for (or a turn missed) acts as soon as the car is TURN_M off the line and pointing
   // TURN_DEG away from where the route goes next. Before, driving straight past a turn took 7-14 s: the road behind still
   // counted as "running along the route" until the car was 50 m away.
@@ -1826,7 +1829,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v110', YB_WEB_SEQ = 77;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v111', YB_WEB_SEQ = 78;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -3626,7 +3629,8 @@
     try {
       ybd('traffic: ' + n + ' stretches (unknown ' + mc[0] + ', minor ' + mc[1] + ', moderate ' + mc[2] + ', major ' + mc[3] + ', closed ' + mc[4] + '), drawn ' + drawn +
         ', delay ' + (sm.trafficDelayInSeconds || 0) + ' s, time ' + dash(sm.travelTimeInSeconds) + ' s, no traffic ' + dash(sm.noTrafficTravelTimeInSeconds) +
-        ' s, history ' + dash(sm.historicTrafficTravelTimeInSeconds) + ' s, live ' + dash(sm.liveTrafficIncidentsTravelTimeInSeconds) + ' s, ' + dash(sm.lengthInMeters) + ' m');
+        ' s, history ' + dash(sm.historicTrafficTravelTimeInSeconds) + ' s, live ' + dash(sm.liveTrafficIncidentsTravelTimeInSeconds) + ' s, ' + dash(sm.lengthInMeters) + ' m' +
+        (n === 0 ? ' (0 stretches is normal: live time matches the usual time for this hour; only unusual jams are drawn)' : ''));   // v111
     } catch (e) {}
   }
   function fromTomTom(r) {
@@ -4318,7 +4322,7 @@
       awayRun.n++;
       awayRun.last = r.off;
     } else awayRun = null;
-    if (r.diff > WRONG_DEG) {
+    if (r.diff > WRONG_DEG && (lastKmh == null || lastKmh >= WRONG_MIN_KMH)) {
       if (!wrongRun) wrongRun = { at: stamp, lat: lat, lon: lon };
     } else wrongRun = null;
     turnN = r.off > TURN_M && was != null && r.off > was && turnedOff(lat, lon, c) ? turnN + 1 : 0;
@@ -4341,6 +4345,7 @@
     if (car.along - keptFrom >= KEPT_M) { unarmedReroutes = 0; keptFrom = null; }
   }
   // Time needed since the last attempt. It grows while new routes never reach the car (car park, unmapped road)
+  var lastRerouteNext = '';
   function rerouteGap(base) {
     var n = unarmedReroutes;
     return Math.max(base, n >= 4 ? 60000 : n === 3 ? 40000 : n === 2 ? 20000 : 0);
@@ -4491,8 +4496,10 @@
     if (stopNotReached(lat, lon, min, now)) return;
     if (routing || now < rerouteHoldUntil) return;
     var since = now - lastReroute;
-    if ((fast && since > rerouteGap(FAST_GAP_MS)) || (far && since > rerouteGap(REROUTE_GAP_MS))) {
-      lastReroute = now;
+    var nextNm = steps && steps[stepIdx] && steps[stepIdx].name ? steps[stepIdx].name : '';
+    var sameNext = !!nextNm && nextNm === lastRerouteNext && now - lastReroute < 120000;   // v111: asked again for the same next street (Dale Road x3, 24 Dec log)
+    if ((fast && since > rerouteGap(sameNext ? Math.max(FAST_GAP_MS, 25000) : FAST_GAP_MS)) || (far && since > rerouteGap(sameNext ? Math.max(REROUTE_GAP_MS, 25000) : REROUTE_GAP_MS))) {
+      lastReroute = now; lastRerouteNext = nextNm;
       unarmedReroutes++;
       // drive log: why, and where in words (the log never holds coordinates): how far along the route, the street the car
       // is on and the street the route wanted next, so a needless reroute can be told from a real one
