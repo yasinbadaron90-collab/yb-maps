@@ -300,6 +300,7 @@
   // so a recovered one is found again. An answer whose "remark" reports an error (Overpass ran out of time or memory)
   // counts as a failure, not as "no roads here".
   var ovBadUntil = {};
+  var ovStrikes = {};   // v112: failures in a row per server; each one doubles the time it is left alone (24 Dec log: overpass-api.de answered 502 three times in an hour, each retry after 5 min)
   // v70: drivelog_16: with every server down, the speed-camera list and the road list asked again every 30 s for the whole
   // 45 min drive (about 190 failed requests, and on after arriving). Now, when every server fails, nothing is asked for a
   // while: 30 s, then 1, 2, 4, 8 and at most 10 min; any good answer ends it. Callers get the usual "busy" failure at once.
@@ -325,7 +326,7 @@
         }).then(function (d) {
           if (d && d.remark && /error/i.test(d.remark)) throw new Error('remark: ' + String(d.remark).slice(0, 60));
           if (done) return;
-          done = true; clearTimeout(timer); ovBadUntil[i] = 0; ovDownN = 0; ovDownUntil = 0;
+          done = true; clearTimeout(timer); ovBadUntil[i] = 0; ovStrikes[i] = 0; ovDownN = 0; ovDownUntil = 0;
           dlog('overpass server ' + (i + 1) + ' ok: ' + (xc || 'no cache header') + ', ' + (Date.now() - t0) + ' ms');   // v109
           ctls.forEach(function (c) { if (c !== ctl) c.abort(); });
           resolve(d);
@@ -335,7 +336,8 @@
           // v77: a server that answers with a web page instead of data (SyntaxError, e.g. kumi.systems with its database
           // missing) is left alone for 30 min, not 5: it will not mend within the drive
           var page = e && e.name === 'SyntaxError';
-          ovBadUntil[i] = Date.now() + (slow ? 60000 : (page ? 1800000 : 300000));
+          ovStrikes[i] = (ovStrikes[i] || 0) + 1;   // v112: 1st failure as before, 2nd twice as long, 3rd four times (never past 30 min)
+          ovBadUntil[i] = Date.now() + Math.min(1800000, (slow ? 60000 : (page ? 1800000 : 300000)) * Math.pow(2, Math.min(ovStrikes[i], 3) - 1));
           dlog('overpass server ' + (i + 1) + ' failed: ' + String(e && (e.name + ' ' + e.message)).slice(0, 70) + ' after ' + (Date.now() - t0) + ' ms' + (xc ? ' [' + xc + ']' : ''));   // v109
           fails++;
           if (fails >= order.length) {
@@ -365,7 +367,7 @@
   // road from that list (instant), so a new limit shows as soon as you turn into a road. Re-fetched every ~200 m.
   // Second opinion from TomTom (posted limit "where available") for roads OpenStreetMap has no limit for.
   var ttLimit = null;               // {lat, lon, way, val} last answer (val null = TomTom doesn't know either)
-  var ttBusy = false, ttLastTry = 0, ttFails = 0;
+  var ttBusy = false, ttLastTry = 0, ttFails = 0, ttWaiting = false;   // v112: ttWaiting = no answer yet only because the 5 s gap between TomTom questions has not passed
   var TT_REUSE_M = 300;             // an answer holds for this far along the same OSM road
   var TT_REUSE_NOWAY_M = 250, TT_DAY_MAX = 700, TT_BUDGET_KEY = 'yb-maps-ttcalls';   // v86: no OSM road known: kept 250 m while heading holds; at most 700 calls a day
   function ttBudget(count) {
@@ -384,6 +386,7 @@
   }
   // number = TomTom's limit, null = no limit known / no key / TomTom failing, undefined = asking right now
   function ttFallback(lat, lon, moving, wayId) {
+    ttWaiting = false;
     var key = getKey();
     if (!key) return null;
     var near = ttLimit && ttLimit.way === wayId && distM(ttLimit.lat, ttLimit.lon, lat, lon) < (wayId == null ? TT_REUSE_NOWAY_M : TT_REUSE_M) &&
@@ -411,6 +414,7 @@
         .catch(function () { ttFails = Math.min(ttFails + 1, 4); })
         .then(function () { ttBusy = false; });
     }
+    ttWaiting = !ttBusy && !ttFails;   // v112
     return ttBusy && !ttFails ? undefined : null;   // after a failure, don't wait on retries
   }
 
@@ -506,6 +510,9 @@
         if (curWay && curWay.id === best.id) return;         // same road as the sign: keep it
         val = null;                                          // a different road: show "?", never the old road's number
       } else if (val == null) {
+        // v112 (24 Dec 12:25, Robert Sobukwe Road): the next piece of the same named road showed a guess of 60 for 5 s while the TomTom
+        // question for it waited its turn, then showed the real 70. While only that wait is the reason, the real number stays.
+        if (ttWaiting && roadName && curWay && curWay.name === roadName && currentLimit != null && !limitGuess) return;
         val = legalDefault(best.tags, lat, lon); guess = true;
         var hv = heldGuess(roadName, val, lat, lon);   // v110
         if (hv !== val) { val = hv; limHeldNow = true; }
@@ -1829,7 +1836,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v111', YB_WEB_SEQ = 78;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v112', YB_WEB_SEQ = 79;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -3224,7 +3231,7 @@
   // longest wait. A camera warning has none: its function checks the camera is still ahead
   var SAY_WAIT_MS = { now: 10000, start: 6000, turn: 10000, dest: 10000, cam: Infinity, info: 15000, route: 15000 };
   var sayQueue = [], sayNow = null;
-  function speak(text, kind, maxWait) {   // maxWait: say it only if it can start within this many ms, else skip (it is on screen anyway)
+  function speak(text, kind, maxWait, noAgain) {   // maxWait: say it only if it can start within this many ms, else skip (it is on screen anyway)
     if (muted || !('speechSynthesis' in window)) return;
     kind = kind || 'info';
     ybd('say queued ' + kind + ' hidden=' + document.hidden);
@@ -3232,7 +3239,7 @@
     if (isTurn || kind === 'route') {                // only the newest turn / route message matters
       sayQueue = sayQueue.filter(function (m) { return isTurn ? m.kind !== 'turn' && m.kind !== 'now' : m.kind !== kind; });
     }
-    sayQueue.push({ kind: kind, text: text, at: Date.now(), maxWait: maxWait });
+    sayQueue.push({ kind: kind, text: text, at: Date.now(), maxWait: maxWait, noAgain: !!noAgain });
     if (sayNow) {
       var old = sayNow.kind;
       if (Date.now() >= sayNow.deadline) sayDrop();
@@ -3240,7 +3247,7 @@
       else if (kind === 'now' && (typeof text !== 'function' || text())) {   // v76: a "now" that is no longer true cuts nothing
         // say the interrupted one again afterwards, once: a camera warning always, anything else only if it had barely started
         // (drivelog_18: "Stop reached, Astron Energy" was cut twice and said 3 times)
-        if (!sayNow.again && (old === 'cam' || Date.now() - (sayNow.started || 0) < 1500)) {
+        if (!sayNow.again && !sayNow.noAgain && (old === 'cam' || Date.now() - (sayNow.started || 0) < 1500)) {
           sayQueue.push({ kind: old, text: sayNow.text, at: Date.now(), maxWait: sayNow.maxWait, again: true });
         }
         sayDrop();
@@ -3324,7 +3331,7 @@
     muteEl.innerHTML = muted ? YB_ICO_VOLOFF : YB_ICO_VOLON;
     try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch (e) {}
     if (muted) { sayAgain(); hush(); }
-    else { unlockSpeech(); speak('Voice on'); }
+    else { unlockSpeech(); speak('Voice on', 'info', undefined, true); }   // v112: if a turn cuts it, it is not said again 5 s later (24 Dec 12:56)
   });
 
   function turnWord(mod) {
@@ -4366,6 +4373,10 @@
   // onto Geelhout Road") until the stop was counted at 50 m. Within this distance of the next stop the quick rule is held;
   // the plain rule (more than 50 m off the route for 4 s) and the stop rules still work.
   var STOP_HOLD_M = 150;
+  // v112 (24 Dec 12:34 and 23 Dec 07:00, Shireen on Grass Street): the stop's pin sits 60-70 m off the road, so the plain rule (more than 50 m off
+  // for 4 s) sent for a route that looped round to the pin, and about 10 s later the stop was counted at 50 m and the route was asked for again.
+  // Within STOP_FARHOLD_M of the next stop, below 30 km/h, the plain rule now waits, for at most STOP_FARHOLD_MS once per stop; after that it works as before.
+  var STOP_FARHOLD_M = 120, STOP_FARHOLD_MS = 20000;
   var stopWait = null, stopRerouteDue = false, stopAlongC = null;
   // where the stop's own step is on the route: the steps are walked in order (as skipTurnsBehind does), so a route that
   // passes near the stop earlier (and loops round to reach it) does not count that earlier pass. Cached per route.
@@ -4493,6 +4504,10 @@
       else far = now - offSince > OFF_ROUTE_MS;
     } else { offSince = 0; joinedRoute = true; }
     if (far && !joinedRoute && routeAskedAt && distM(lat, lon, routeAskedAt.lat, routeAskedAt.lon) < NOJOIN_M) { far = false; offSince = offSince || now; }   // v88
+    if (far && nx && nx.pt && lastKmh != null && lastKmh < 30 && min < 90 && distM(lat, lon, nx.pt.lat, nx.pt.lng) < STOP_FARHOLD_M) {   // v112 (Odin: not when clearly driving away, over 90 m off the route)
+      if (!nx.farHoldSince) nx.farHoldSince = now;
+      if (now - nx.farHoldSince < STOP_FARHOLD_MS) far = false;
+    }
     if (stopNotReached(lat, lon, min, now)) return;
     if (routing || now < rerouteHoldUntil) return;
     var since = now - lastReroute;
