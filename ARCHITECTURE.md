@@ -323,3 +323,8 @@ Not in any repo: the source exists only as `YB-Maps-Android-source-vNN.zip` that
 ## v114: stop boxes match saved places while typing (OTA seq 81)
 - Typing in a stop (pickup) box now behaves like the destination box: saved places that match show at once (`appendSavedMatches(t, onSaved)`, new optional callback; `stopSavedPick`), online suggestions follow after 400 ms via `liveSuggest`. `stopTyping` is the stop box being typed in.
 - `showResults` keeps matching saved places when the online search returns nothing (To and stop boxes).
+
+## v115: fewer false reroutes at forks and at route start (OTA seq 82)
+- `onOtherRoad`: the "different road" rule is off 500 m ahead of a fork step (OTHER_FORK_M) and 300 m after one (OTHER_FORK_BEHIND_M); other steps keep OTHER_JUNC_M 150 m.
+- Route start: `lastAccM` (GPS accuracy of the latest fix) is stored as `routeAskedAcc` when a route is applied; the v88 not-joined-yet window is NOJOIN_M + min(150, routeAskedAcc).
+- Not covered: 24 Dec 14:54 Stellenbosch Arterial reroute (about 2.5 km before its fork). Not driven on a phone.
