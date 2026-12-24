@@ -314,3 +314,8 @@ Not in any repo: the source exists only as `YB-Maps-Android-source-vNN.zip` that
 - "Voice on" cut by a turn call was said again 5 s later: `speak()` has a 4th argument `noAgain`, used only by the mute button.
 - Overpass: `ovStrikes` per server; the time a failing server is left alone doubles on each failure in a row (x1, x2, x4, cap 30 min), reset on success.
 - OTA seq 79 (`YB_WEB_VER` v112); `tools/pending-ota-v94/` carries the same app.js and manifest. Web tree unchanged. Odin: PASS static (judgement call on the stop hold; tightened to under 90 m off the route). NOT driven on the phone. First drive: pick up at a stop whose pin is off the road (one reroute, not two), and a sign on a no-limit piece of a named road.
+
+## v113: banner steps aside while adding a stop (OTA seq 80)
+- `syncBarMode()` also toggles `#bar.editing` (trip showing and pencil open). CSS hides `.nav`, `.nav-then`, `.warn` inside it and lets the panel scroll (`max-height` 100dvh minus 16px) so the new stop box stays visible, notably in landscape with the keyboard open.
+- The `+` button focuses the new stop box and scrolls it into view.
+- Not reproduced exactly; defensive fix, not driven on a phone.
