@@ -606,3 +606,7 @@ html, body {
 .favhead button { width: 44px; height: 44px; border: 0; border-radius: 50%; background: #f1f5f9; color: #0f172a; display: flex; align-items: center; justify-content: center; }
 .favhead .ic { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .favwin { pointer-events: auto; }
+
+/* v113: while editing a trip (pencil) the blue turn banner, next-turn line and camera warning step aside so the boxes get all the room; panel scrolls if the screen is short (landscape + keyboard) */
+#bar.editing > .nav, #bar.editing > .nav-then, #bar.editing > .warn { display: none; }
+#bar.editing { max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; -webkit-overflow-scrolling: touch; }

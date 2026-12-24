@@ -819,6 +819,7 @@
   var editingTrip = false;
   function syncBarMode() {
     barEl.classList.toggle('driving', !tripEl.classList.contains('hidden') && !editingTrip);
+    barEl.classList.toggle('editing', !tripEl.classList.contains('hidden') && editingTrip);   // v113: turn banner steps aside while typing
   }
   document.getElementById('edit-trip').addEventListener('click', function () {
     editingTrip = !editingTrip;
@@ -1836,7 +1837,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v112', YB_WEB_SEQ = 79;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v113', YB_WEB_SEQ = 80;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -3018,7 +3019,10 @@
     })();
     s.input.focus();
   }
-  document.getElementById('add-stop').addEventListener('click', addStop);
+  document.getElementById('add-stop').addEventListener('click', function () {
+    var n = stops.length; addStop();
+    if (stops.length > n) { var ni = stops[stops.length - 1].input; try { ni.focus(); ni.scrollIntoView({ block: 'nearest' }); } catch (e) {} }   // v113: cursor lands in the new box
+  });
 
   function pickTo(r) {
     toPt = L.latLng(parseFloat(r.lat), parseFloat(r.lon));
