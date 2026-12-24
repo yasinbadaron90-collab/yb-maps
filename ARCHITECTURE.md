@@ -319,3 +319,7 @@ Not in any repo: the source exists only as `YB-Maps-Android-source-vNN.zip` that
 - `syncBarMode()` also toggles `#bar.editing` (trip showing and pencil open). CSS hides `.nav`, `.nav-then`, `.warn` inside it and lets the panel scroll (`max-height` 100dvh minus 16px) so the new stop box stays visible, notably in landscape with the keyboard open.
 - The `+` button focuses the new stop box and scrolls it into view.
 - Not reproduced exactly; defensive fix, not driven on a phone.
+
+## v114: stop boxes match saved places while typing (OTA seq 81)
+- Typing in a stop (pickup) box now behaves like the destination box: saved places that match show at once (`appendSavedMatches(t, onSaved)`, new optional callback; `stopSavedPick`), online suggestions follow after 400 ms via `liveSuggest`. `stopTyping` is the stop box being typed in.
+- `showResults` keeps matching saved places when the online search returns nothing (To and stop boxes).

@@ -1179,6 +1179,9 @@
     }
     if (autoPickFn) { var ap = autoPickFn; autoPickFn = null; if (list.length) { ap(list[0]); return; } }
     if (!list.length) {
+      // v114: a saved place that matches what is typed is still offered when the online search finds nothing
+      if (onPick === pickTo && document.activeElement === toEl && appendSavedMatches(toEl.value)) return;
+      if (stopTyping && document.activeElement === stopTyping.input && appendSavedMatches(stopTyping.input.value, stopSavedPick(stopTyping))) return;
       var m = document.createElement('div');
       m.className = 'msg';
       m.textContent = 'No places found';
@@ -1187,6 +1190,7 @@
     }
     var hasPic = false;
     if (onPick === pickTo && document.activeElement === toEl) appendSavedMatches(toEl.value);
+    else if (stopTyping && document.activeElement === stopTyping.input) appendSavedMatches(stopTyping.input.value, stopSavedPick(stopTyping));   // v114
     list.forEach(function (r) {
       var d = document.createElement('div');
       d.className = 'res';
@@ -1837,7 +1841,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v113', YB_WEB_SEQ = 80;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v114', YB_WEB_SEQ = 81;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -2810,7 +2814,11 @@
       return n.indexOf(t) === 0 || n.split(/\s+/).some(function (w) { return w.indexOf(t) === 0; }) || (t.length > 2 && n.indexOf(t) > -1);
     }).slice(0, 3);
   }
-  function appendSavedMatches(t) {
+  var stopTyping = null;   // v114: the stop box being typed in
+  function stopSavedPick(s) {
+    return function (p) { s.pt = L.latLng(p.lat, p.lon); s.done = false; s.input.value = p.name; resultsEl.innerHTML = ''; go(); };
+  }
+  function appendSavedMatches(t, onSaved) {
     var m = savedMatches(t);
     m.forEach(function (p) {
       var d = document.createElement('div');
@@ -2828,7 +2836,7 @@
         dist.textContent = fmtDist(distM(lastLatLng.lat, lastLatLng.lng, p.lat, p.lon));
         d.appendChild(dist);
       }
-      d.addEventListener('click', function () { resultsEl.innerHTML = ''; toPt = L.latLng(p.lat, p.lon); toEl.value = p.name; go(); });
+      d.addEventListener('click', function () { if (onSaved) { onSaved(p); return; } resultsEl.innerHTML = ''; toPt = L.latLng(p.lat, p.lon); toEl.value = p.name; go(); });
       resultsEl.appendChild(d);
     });
     return m.length;
@@ -2964,7 +2972,20 @@
     var s = { row: row, input: row.querySelector('input'), num: row.querySelector('.stopnum'), pt: null, done: false };
     stops.push(s);
     renumberStops();
-    s.input.addEventListener('input', function () { s.pt = null; s.done = false; endSearch(); dropUndo(); });
+    s.input.addEventListener('input', function () {
+      s.pt = null; s.done = false; endSearch(); dropUndo();
+      // v114: typing in a stop box shows matching saved places at once (Father, Home...) and online suggestions, like the destination box
+      stopTyping = s; clearTimeout(liveTimer); liveLast = '';
+      var t = s.input.value.trim();
+      if (!t) { showStopPlaces(s); return; }
+      if (savedMatches(t).length && !googleLink(t)) { resultsEl.innerHTML = ''; appendSavedMatches(t, stopSavedPick(s)); }
+      else if (t.length < 3) resultsEl.innerHTML = '';
+      if (t.length >= 3) liveTimer = setTimeout(function () {
+        if (s.input.value.trim() === t && document.activeElement === s.input) liveSuggest(t, function (r) {
+          s.pt = L.latLng(parseFloat(r.lat), parseFloat(r.lon)); s.done = false; s.input.value = shortName(r); resultsEl.innerHTML = ''; go();
+        });
+      }, 400);
+    });
     s.input.addEventListener('focus', function () { if (!s.input.value.trim()) showStopPlaces(s); });
     s.input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { s.input.blur(); go(); } });
     row.querySelector('.s-save').addEventListener('click', function () {
