@@ -262,8 +262,9 @@
     lastSaidLimit = val; lastSaidAt = Date.now();
     speak('Speed limit ' + val, 'info', 4000);
   }
+  var limCandLogAt = 0, limSrc = '';   // v116: where the number being shown came from (drive log)
   function showLimit(val, guess) {
-    if (val != null && val !== currentLimit) { sayLimit(val, guess); dlog('limit ' + val + (guess ? (limHeldNow ? ' (guess, held at the last number seen on this road)' : ' (guess)') : '') + (curWay ? ' on ' + curWay.name + ' (id ' + curWay.id + ')' : '')); }
+    if (val != null && val !== currentLimit) { sayLimit(val, guess); dlog('limit ' + val + ' [' + limSrc + ']' + (guess ? (limHeldNow ? ' (guess, held at the last number seen on this road)' : ' (guess)') : '') + (curWay ? ' on ' + curWay.name + ' (id ' + curWay.id + ')' : '')); }
     currentLimit = val;
     limitHeldShown = !!guess && limHeldNow; limHeldNow = false;   // v110: a held guess is not a known limit for the camera hint
     limitEl.classList.toggle('guess', !!guess && val != null);
@@ -306,6 +307,9 @@
   // while: 30 s, then 1, 2, 4, 8 and at most 10 min; any good answer ends it. Callers get the usual "busy" failure at once.
   var ovDownUntil = 0, ovDownN = 0;
   function dlog(t) { try { if (typeof ybd === 'function') ybd(t); } catch (e) {} }
+  // v116 "full story" log helpers: words for a route step, and a step's metres along the route (null when unknown)
+  function stepWords(x) { return x ? String(x.type || '?') + (x.modifier ? ' ' + x.modifier : '') + (x.name ? ' "' + x.name + '"' : '') : 'none'; }
+  function stepAlong(x) { if (!x || x.lat == null || !routePts) return null; if (x.alGen !== routeGen) { var q = projectOn(routePts, routeCum, x.lat, x.lon, 0, 0); x.alGen = routeGen; x.al = q && q.off < 80 ? q.along : null; } return x.al; }
   function overpass(q, perServerMs) {
     if (Date.now() < ovDownUntil) return Promise.reject(new Error('OSM data servers busy'));
     var now = Date.now(), order = [], late = [];
@@ -503,9 +507,11 @@
     var ov = lsGet(LIMOV_KEY, {})[best.id];
     if (ov == null && /^(motorway|trunk|primary)$/.test(best.tags.highway || '')) { var nk = String(best.tags.name || '').toLowerCase(); if (Object.prototype.hasOwnProperty.call(NAME_LIMITS, nk)) ov = NAME_LIMITS[nk]; }   // v79h: roads whose OSM pieces carry a wrong number (Settlers Way is 120 all along)
     var val = ov != null ? ov : wayLimit(best.tags, moving ? angDiff(bestB, heading) < 90 : null);
+    var hw = best.tags.highway || '?';
+    limSrc = ov != null ? (lsGet(LIMOV_KEY, {})[best.id] != null ? 'your saved number for this road' : 'name list') : 'OSM maxspeed ' + (best.tags.maxspeed || best.tags['maxspeed:forward'] || best.tags['maxspeed:backward'] || '?') + ' on ' + hw;   // v116
     if (val === undefined) return;                           // one-way-only limits and we are not moving: keep the sign
     if (val == null) {                                       // OSM has no limit here: ask TomTom (once per road stretch)
-      val = ttFallback(lat, lon, moving, best.id);
+      val = ttFallback(lat, lon, moving, best.id); limSrc = 'OSM has none on ' + hw + ', TomTom ' + (val === undefined ? 'pending' : val == null ? 'has none' : 'says ' + val);   // v116
       if (val === undefined) {                               // answer pending
         if (curWay && curWay.id === best.id) return;         // same road as the sign: keep it
         val = null;                                          // a different road: show "?", never the old road's number
@@ -513,9 +519,9 @@
         // v112 (24 Dec 12:25, Robert Sobukwe Road): the next piece of the same named road showed a guess of 60 for 5 s while the TomTom
         // question for it waited its turn, then showed the real 70. While only that wait is the reason, the real number stays.
         if (ttWaiting && roadName && curWay && curWay.name === roadName && currentLimit != null && !limitGuess) return;
-        val = legalDefault(best.tags, lat, lon); guess = true;
+        val = legalDefault(best.tags, lat, lon); guess = true; limSrc = 'guess: legal default for ' + hw + ' (OSM and TomTom have none)';   // v116
         var hv = heldGuess(roadName, val, lat, lon);   // v110
-        if (hv !== val) { val = hv; limHeldNow = true; }
+        if (hv !== val) { val = hv; limHeldNow = true; limSrc += ', held at the last number seen on this road'; }
       }
     }
     if (!guess) noteRealLimit(roadName, val, lat, lon);   // v110
@@ -524,7 +530,7 @@
     // v111 (drive log 24 Dec: 60/80/60/80 within 3-10 s on Robert Sobukwe Road): the new number must also have held for a few
     // seconds, longer when the new piece has no name (a short unnamed piece beside a named main road). The sign never waits when it shows "?".
     var holdMs = val == null ? 0 : !roadName && curWay && curWay.name && curWay.name !== 'this road' ? 6000 : 3500;
-    if (val === limitPend) limitPendN++; else { limitPend = val; limitPendN = 1; limitPendAt = Date.now(); }
+    if (val === limitPend) limitPendN++; else { limitPend = val; limitPendN = 1; limitPendAt = Date.now(); if (Date.now() - limCandLogAt > 4000) { limCandLogAt = Date.now(); dlog('limit candidate ' + (val == null ? '?' : val) + (guess ? ' (guess)' : '') + ' on ' + (roadName || 'unnamed road') + ' [' + limSrc + '] while showing ' + (currentLimit == null ? '?' : currentLimit) + (limitGuess ? ' (guess)' : '') + ': waits for 2 fixes + ' + Math.round(holdMs / 1000) + ' s'); } }   // v116
     if (limitPendN >= 2 && Date.now() - limitPendAt >= holdMs) { limitGuess = guess; curWay = cand; showLimit(val, guess); }
   }
   function lookupLimit(lat, lon, moving) {
@@ -1841,7 +1847,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v115', YB_WEB_SEQ = 82;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v116', YB_WEB_SEQ = 83;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -3219,8 +3225,8 @@
   function ybLogPush(t) {
     var l = ybLogList(), d = new Date();
     function p(n, w) { n = String(n); while (n.length < (w || 2)) n = '0' + n; return n; }
-    l.push(d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + p(d.getMilliseconds(), 3) + ' ' + String(t).slice(0, 300));
-    if (l.length > 1500) l.splice(0, l.length - 1500);
+    l.push(d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + p(d.getMilliseconds(), 3) + ' ' + String(t).slice(0, 600));
+    if (l.length > 2500) l.splice(0, l.length - 2500);   // v116: 2500 lines (trip lines every 15 s)
     if (!ybLogT) ybLogT = setTimeout(ybLogSave, 5000);
   }
   function ybLogText() {
@@ -3515,6 +3521,7 @@
     }
     if (reached) {
       if (st.type === 'stop' && (d < 40 || st._min < 100)) markStopDone(st.ref);  // drove past but never got close: leave it on the list
+      dlog('step passed: ' + stepWords(st) + ', ' + Math.round(d) + ' m from it, step ' + stepIdx + ' of ' + (steps.length - 1) + ', ' + (lastKmh != null ? Math.round(lastKmh) : '?') + ' km/h');   // v116
       stepIdx++;
       said = {};
       st = steps[stepIdx];
@@ -3885,7 +3892,7 @@
     }
     routeOpts = routes;
     routeSel = 0;
-    joinedRoute = false; var ra = lastLatLng || a; routeAskedAt = ra && ra.lat != null ? { lat: ra.lat, lon: ra.lng != null ? ra.lng : ra.lon } : null; routeAskedAcc = lastAccM || 0;   // v88: where the car is when the route arrives
+    joinedRoute = false; var ra = lastLatLng || a; routeAskedAt = ra && ra.lat != null ? { lat: ra.lat, lon: ra.lng != null ? ra.lng : ra.lon } : null; routeAskedAcc = lastAccM || 0; routeAskedAt0 = Date.now();   // v88: where the car is when the route arrives
     endMarker = L.marker(b, { icon: endIcon, interactive: false, keyboard: false }).addTo(map);
     drawStopMarkers();
     if (!routeFromGps) {
@@ -3894,6 +3901,7 @@
     routeIdx = 0;
     renderRoutes();
     applyRoute(mode !== 'new');
+    try { var r0 = routes[0] || {}; dlog('route set (' + mode + '): ' + (r0.distance ? (r0.distance / 1000).toFixed(1) + ' km, ' : '') + (r0.duration ? Math.round(r0.duration / 60) + ' min, ' : '') + (steps ? steps.length - 1 : 0) + ' steps, first ' + stepWords(steps && steps[1]) + ', ' + routes.length + ' route' + (routes.length === 1 ? '' : 's') + ' offered, car GPS +-' + Math.round(routeAskedAcc || 0) + ' m, ' + (lastKmh != null ? Math.round(lastKmh) : '?') + ' km/h'); } catch (e) {}   // v116
     if (mode !== 'new' && lastLatLng) {    // the car has moved on while we asked: skip turns already behind it
       updateProgress(lastLatLng.lat, lastLatLng.lng);
       skipTurnsBehind(lastLatLng.lat, lastLatLng.lng);
@@ -4312,14 +4320,14 @@
     // v103b (18 Dec log, Jan Smuts Drive 59 km/h, 120 m before the Twelfth Avenue turn: "on a different road", a needless reroute):
     // roads split into turn lanes and slip roads just before a junction, so the rule waits until the next turn is behind the car
     var st = steps && steps[stepIdx];
-    function stAl(x) { if (x.alGen !== routeGen) { var q = projectOn(routePts, routeCum, x.lat, x.lon, 0, 0); x.alGen = routeGen; x.al = q && q.off < 80 ? q.along : null; } return x.al; }
+    var stAl = stepAlong, held = null;   // v116: a guard now only notes why; the log says when it really held back a reroute
     if (st && st.type !== 'arrive' && st.type !== 'stop') {
       var jal = stAl(st);
       // v115 (24 Dec 14:31 and 17:28, "keep right" forks and ramps): a fork or exit is guarded longer ahead (500 m), and 300 m after it
-      if (jal != null && jal >= car.along - 5 && jal - car.along < (st.type === 'fork' ? OTHER_FORK_M : OTHER_JUNC_M)) return false;
+      if (jal != null && jal >= car.along - 5 && jal - car.along < (st.type === 'fork' ? OTHER_FORK_M : OTHER_JUNC_M)) held = (st.type === 'fork' ? 'fork' : 'turn') + ' ahead: ' + stepWords(st) + ' in ' + Math.round(jal - car.along) + ' m';
     }
     var pv = steps && stepIdx > 0 ? steps[stepIdx - 1] : null;
-    if (pv && pv.type === 'fork') { var pal = stAl(pv); if (pal != null && car.along - pal > -5 && car.along - pal < OTHER_FORK_BEHIND_M) return false; }
+    if (pv && pv.type === 'fork') { var pal = stAl(pv); if (pal != null && car.along - pal > -5 && car.along - pal < OTHER_FORK_BEHIND_M) held = held || 'just past a fork: ' + stepWords(pv) + ' ' + Math.round(car.along - pal) + ' m ago'; }
     if (car.off <= OTHER_OFF_M) return false;   // within 10 m of the route line: on its road (the other carriageway or a split way is not "another road")
     var total = routeCum[routeCum.length - 1], hit = 0, n = 0;
     [-15, -5, 5, 15, 25, 35].forEach(function (o) {
@@ -4329,8 +4337,14 @@
       var q = pointAlong(m);
       if (wayDistM(best, q.lat, q.lng) <= OTHER_ON_M) hit++;
     });
-    return n < 3 ? null : hit < 2;
+    if (n < 3) return held ? false : null;   // v116 (Odin): as v115, a guard answered false
+    if (hit < 2 && held) {
+      if (Date.now() - otherHeldLogAt > 15000) { otherHeldLogAt = Date.now(); dlog('reroute held back (on a different road, ' + Math.round(car.off) + ' m off, road ' + (best.tags && (best.tags.name || best.tags.ref) || 'unnamed') + '): ' + held); }   // v116
+      return false;
+    }
+    return hit < 2;
   }
+  var otherHeldLogAt = 0;
   // True when the car points well away from where the route goes from the spot the car is level with
   function turnedOff(lat, lon, c) {
     if (c.accuracy > TURN_ACC_M) return false;
@@ -4477,7 +4491,15 @@
   // for 4 s" rule waits, as long as the car is still within NOJOIN_M of where the route was asked. Past that it works as before.
   // v115 (23 Dec 17:50, 24 Dec 17:04: route asked from a rough fix, 73-110 m accuracy, then "off the route, 0 km in" at once): the not-joined-yet
   // window grows by that fix's accuracy (at most 150 m more).
-  var NOJOIN_M = 150, joinedRoute = true, routeAskedAt = null, routeAskedAcc = 0, lastAccM = 0;
+  var NOJOIN_M = 150, joinedRoute = true, routeAskedAt = null, routeAskedAcc = 0, lastAccM = 0, routeAskedAt0 = 0, tripLogAt = 0;
+  // v116: one line of where the car is on the route, in words and metres (never coordinates)
+  function tripBits(lat, lon, off) { try { return tripBits0(lat, lon, off); } catch (e) { return 'trip details unavailable (' + String(e && e.message).slice(0, 40) + ')'; } }
+  function tripBits0(lat, lon, off) {
+    var car = routePts ? carOnRoute(lat, lon) : null, total = routeCum && routeCum.length ? routeCum[routeCum.length - 1] : 0;
+    var nxs = steps && steps[stepIdx], pvs = steps && stepIdx > 0 ? steps[stepIdx - 1] : null, na = stepAlong(nxs), pa = stepAlong(pvs);
+    return (car ? (car.along / 1000).toFixed(1) + ' of ' + (total / 1000).toFixed(1) + ' km' : 'off the line') + ', ' + (off < OFF_ROUTE_M ? 'under ' + OFF_ROUTE_M : Math.round(off)) + ' m off' + (car ? ' (' + Math.round(car.off) + ' to the line)' : '') +
+      ', next ' + stepWords(nxs) + (na != null && car ? ' in ' + Math.round(na - car.along) + ' m' : '') + ', prev ' + stepWords(pvs) + (pa != null && car ? ' ' + Math.round(car.along - pa) + ' m ago' : '') + ', step ' + stepIdx + ' of ' + (steps ? steps.length - 1 : 0);
+  }
   function checkRoute(lat, lon, coords, stamp) {
     if (!routePts || !toPt) return;
     // reached the next stop?
@@ -4529,11 +4551,12 @@
       if (min < OFF_ROUTE_M) break;
     }
     var now = Date.now();
+    if (now - tripLogAt > 15000) { tripLogAt = now; dlog('trip: ' + tripBits(lat, lon, min) + ', ' + (lastKmh != null ? Math.round(lastKmh) : '?') + ' km/h, GPS +-' + (coords && coords.accuracy != null ? Math.round(coords.accuracy) : '?') + ' m, on ' + (streetShown || 'an unnamed road') + ', limit ' + (currentLimit == null ? '?' : currentLimit) + (limitGuess ? ' (guess)' : '')); }   // v116
     var far = false;                       // the plain rule: well off the route for a while
     if (min > OFF_ROUTE_M) {
       if (!offSince) offSince = now;
       else far = now - offSince > OFF_ROUTE_MS;
-    } else { offSince = 0; joinedRoute = true; }
+    } else { offSince = 0; if (!joinedRoute && routeAskedAt) dlog('joined the route, ' + Math.round(distM(lat, lon, routeAskedAt.lat, routeAskedAt.lon)) + ' m from where it was asked (asked at GPS +-' + Math.round(routeAskedAcc || 0) + ' m)'); joinedRoute = true; }   // v116
     if (far && !joinedRoute && routeAskedAt && distM(lat, lon, routeAskedAt.lat, routeAskedAt.lon) < NOJOIN_M + Math.min(150, routeAskedAcc)) { far = false; offSince = offSince || now; }   // v88
     if (far && nx && nx.pt && lastKmh != null && lastKmh < 30 && min < 90 && distM(lat, lon, nx.pt.lat, nx.pt.lng) < STOP_FARHOLD_M) {   // v112 (Odin: not when clearly driving away, over 90 m off the route)
       if (!nx.farHoldSince) nx.farHoldSince = now;
@@ -4553,7 +4576,9 @@
       dlog('reroute: ' + (fast ? (turnN >= TURN_FIXES ? 'turned off the route' : otherRun && otherRun.n >= OTHER_FIXES ? 'on a different road than the route' : wrongRun ? 'driving the wrong way along the route' : 'moving away from the route') : 'off the route for ' + Math.round((now - offSince) / 1000) + ' s') +
            ', ' + (min < OFF_ROUTE_M ? 'under ' + OFF_ROUTE_M : Math.round(min)) + ' m off' + (along != null ? ', ' + along + ' km into the route' : '') +
            ', on ' + (streetShown || 'an unnamed road') + ', route next: ' + (steps && steps[stepIdx] && steps[stepIdx].name ? steps[stepIdx].name : '?') +
-           ', ' + (lastKmh != null ? Math.round(lastKmh) : '?') + ' km/h, GPS +-' + (coords && coords.accuracy != null ? Math.round(coords.accuracy) : '?') + ' m, try ' + unarmedReroutes);
+           ', ' + (lastKmh != null ? Math.round(lastKmh) : '?') + ' km/h, GPS +-' + (coords && coords.accuracy != null ? Math.round(coords.accuracy) : '?') + ' m, try ' + unarmedReroutes +
+           // v116: the full story
+           ' | ' + tripBits(lat, lon, min) + ', heading ' + Math.round(heading) + ', joined route ' + (joinedRoute ? 'yes' : 'no') + ', route asked ' + (routeAskedAt0 ? Math.round((now - routeAskedAt0) / 1000) + ' s ago' : '?') + ' at GPS +-' + Math.round(routeAskedAcc || 0) + ' m, offSince ' + (offSince ? Math.round((now - offSince) / 1000) + ' s' : '0') + ', turnN ' + turnN + ', otherRun ' + (otherRun ? otherRun.n : 0));
       fastSince = 0; awayRun = null; wrongRun = null; turnN = 0; otherRun = null;
       setStatus('Rerouting…');
       drawRoute(L.latLng(lat, lon), toPt, true);
