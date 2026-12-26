@@ -1848,7 +1848,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v118', YB_WEB_SEQ = 85;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v119', YB_WEB_SEQ = 86;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -2260,11 +2260,11 @@
     // v101: one long paste was cut off by the chat (it lost the newest drive), so Copy hands over one part at a time, newest first
     var parts = ybLogParts(), at = 0;
     function about(i) { var pt = parts[i]; return 'part ' + (i + 1) + ' of ' + parts.length + ': ' + ybLogWhen(pt[0]) + ' to ' + ybLogWhen(pt[pt.length - 1]) + ', ' + pt.length + ' lines'; }
-    function idle() { lsay(parts.length ? 'Newest is ' + about(0) + '.' : 'Nothing logged yet.'); }
+    function idle() { lsay(parts.length ? 'Newest line: ' + ybLogWhen(parts[0][parts[0].length - 1]) + '.' : 'Nothing logged yet.'); }
     idle();
-    function copyText(t, ok) {
+    function copyText(t, ok, after) {
       function manual() { box.value = t; box.classList.remove('hidden'); box.focus(); box.select(); lsay('Could not copy by itself. Long-press the text above, Select all, Copy.'); }
-      function done() { box.classList.add('hidden'); lsay(ok); }
+      function done() { box.classList.add('hidden'); lsay(ok); if (after) after(); }
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, manual);
       else {
         try { box.value = t; box.classList.remove('hidden'); box.select(); if (document.execCommand('copy')) { done(); return; } } catch (e) {}
@@ -2277,6 +2277,12 @@
       older.classList.toggle('hidden', i + 1 >= parts.length);
       copyText(ybLogPartText(parts, i), 'Copied ' + about(i) + '. Your paste must end with END OF PART ' + (i + 1) + '.');
     }
+    document.getElementById('logone').addEventListener('click', function () {   // v119
+      var o = ybLogOne();
+      if (!o) { idle(); return; }
+      older.classList.add('hidden');
+      copyText(o.text, (o.old ? 'Nothing new, so the last drives were copied again: ' : o.cut ? 'Too long for one paste. Copied the newest: ' : 'Copied everything new: ') + o.when + '. ' + (o.cut ? 'Anything older is in the full log below.' : 'Paste it once in the chat.'), function () { ybLogMarkSent(o); });
+    });
     document.getElementById('logcopy').addEventListener('click', function () { parts = ybLogParts(); copyPart(0); });
     older.addEventListener('click', function () { copyPart(Math.min(at + 1, parts.length - 1)); });
     document.getElementById('logshare').addEventListener('click', function () {
@@ -2326,8 +2332,9 @@
       '</div><div class="sec">Map data</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
       '</div><div class="sec">Places</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="bookmarks" type="button" class="btn2">\u2B50 Bookmarks (' + getPlaces().length + ') \u25B8</button></div>' +
       '</div>' + (window.__ybOta ? '<div class="sec">Drive log</div><div class="grp">' +
-      '<div class="srow"><button id="logshare" type="button" class="btn2">\uD83D\uDCE4 Share log</button></div>' +
-      '<div class="srow"><button id="logcopy" type="button" class="btn2">\uD83D\uDCCB Copy newest</button><button id="logclear" type="button" class="btn2">Clear</button></div>' +
+      '<div class="srow"><button id="logone" type="button">\uD83D\uDCCB Copy my drives (one paste)</button></div>' +
+      '<div class="srow"><button id="logshare" type="button" class="btn2">\uD83D\uDCE4 Share full log</button></div>' +
+      '<div class="srow"><button id="logcopy" type="button" class="btn2">Full log, part by part</button><button id="logclear" type="button" class="btn2">Clear</button></div>' +
       '<div class="srow"><button id="logolder" type="button" class="btn2 hidden">Copy the part before that</button></div>' +
       '<textarea id="logbox" class="hidden" rows="6" readonly></textarea>' +
       '<p id="logmsg" class="state" style="margin-top:6px;font-size:13px;font-weight:400"></p></div>' : '') +
@@ -3331,6 +3338,57 @@
   function ybLogText() {
     return 'YB Maps app log (this page only: no coordinates, but it has street and place names). Web files ' + (typeof YB_WEB_VER !== 'undefined' ? YB_WEB_VER : '?') + '\nThe phone-side log (GPS fixes, service) is the Log button on the notification.\n' + ybLogList().join('\n');
   }
+  // v119: everything new since the last copy, short enough for one paste (Yasin copied 19 parts by hand). Lines that only repeat are left
+  // out, trip lines are shortened, and thinned when a long day would still be too much. The full log stays available below it.
+  var YB_ONE_CHARS = 20800, YB_SENT_KEY = 'yb-app-log-sent';
+  function ybShort(list, every) {
+    var out = [], day = '', n = 0, open = -1, lastTrip = '', rough = false;
+    list.forEach(function (l) {
+      var m = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)\.\d+ ([\s\S]*)$/.exec(l), t = m ? m[3] : l, x;
+      if (!m) return;
+      if (/^(say queued|limit candidate|route answer in|route applied|roads along route: on|cam voice skipped|overpass server \d ok)/.test(t)) return;
+      if (/^traffic: 0 stretches/.test(t)) return;
+      if (/^rough position/.test(t)) { if (rough) return; rough = true; } else rough = false;      // GPS weak: the first line of each stretch
+      if (/^say ended/.test(t)) { open = -1; return; }
+      if ((x = /^say (now|turn|cam|info|start|dest|route): ([\s\S]*) \| hidden=(\w+) age=(\d+)ms$/.exec(t))) {
+        if (open >= 0 && out[open]) out[open] += ' [CUT]';
+        t = '"' + x[2] + '"' + (x[3] === 'true' ? ' (screen off)' : '') + (+x[4] > 2000 ? ' late ' + Math.round(x[4] / 1000) + 's' : '');
+        open = -2;
+      } else if ((x = /^trip: ([\d.]+) of ([\d.]+) km, (?:under 50|\d+) m off(?: \((\d+) to the line\))?, next (.*?)(?: in (-?\d+) m)?, prev .*?, step (\d+) of (\d+), (\S+) km\/h, GPS \+-(\S+) m, on (.*), limit (.*)$/.exec(t))) {
+        var same = x[1] + x[4] + x[8];
+        if (same === lastTrip || n++ % every) { lastTrip = same; return; }     // standing still: once
+        lastTrip = same;
+        t = '~ ' + x[1] + '/' + x[2] + 'km off' + (x[3] || '?') + ' next ' + x[4] + ' ' + (x[5] || '?') + 'm ' + x[6] + '/' + x[7] + ' ' + x[8] + 'kmh gps' + x[9] + ' ' + x[10].replace('an unnamed road', '-') + ' L' + x[11].replace(' (guess)', 'g');
+      }
+      if (m[1] !== day) { day = m[1]; out.push('== ' + day); }
+      out.push(m[2] + ' ' + t);
+      if (open === -2) open = out.length - 1;
+    });
+    return out;
+  }
+  function ybLogSent() { try { return JSON.parse(localStorage.getItem(YB_SENT_KEY) || 'null') || {}; } catch (e) { return {}; } }
+  function ybLogOne() {                 // {text, n, from, to, end} or null when the log is empty
+    var l = ybLogList(), s = ybLogSent(), again = s.at && Date.now() - s.at < 1800000;       // tapped again within half an hour: the same start
+    if (!l.length) return null;
+    var after = String((again ? s.from : s.end) || ''), stamp = function (x) { return x.slice(0, 23); };
+    var a = l.filter(function (x) { return stamp(x) > after; }), old = false;
+    if (!a.length) { old = true; after = String(s.from || ''); a = l.filter(function (x) { return stamp(x) > after; }); if (!a.length) { after = ''; a = l; } }
+    var every = 1, o, t, cut = false;
+    do { o = ybShort(a, every); t = o.join('\n'); every *= 2; } while (t.length > YB_ONE_CHARS && every <= 8);
+    if (t.length > YB_ONE_CHARS) {         // still too long: the newest lines, under their own date, and say so
+      cut = true;
+      var k = o.length, size = 12, d = '';
+      while (k > 1 && size + o[k - 1].length + 1 <= YB_ONE_CHARS) size += o[--k].length + 1;
+      for (var q = k; q >= 0 && !d; q--) if (o[q] && o[q].indexOf('== ') === 0) d = o[q];
+      o = o.slice(k); if (o[0] !== d) o.unshift(d);
+      t = o.join('\n');
+    }
+    var f = ybLogWhen(a[0]);
+    if (cut) f = ybLogWhen(o[0].slice(3) + ' ' + (o[1] || '').slice(0, 8));
+    return { from: after, end: stamp(l[l.length - 1]), n: o.length, old: old, cut: cut, when: f + ' to ' + ybLogWhen(a[a.length - 1]),
+      text: 'YB Maps SHORT log, web ' + YB_WEB_VER + ', ' + f + ' to ' + ybLogWhen(a[a.length - 1]) + (cut ? ' (older lines did not fit)' : '') + '\n' + t + '\nEND OF LOG' };
+  }
+  function ybLogMarkSent(o) { try { localStorage.setItem(YB_SENT_KEY, JSON.stringify({ from: o.from, end: o.end, at: Date.now() })); } catch (e) {} }
   var YB_PART_CHARS = 15000;    // v101: a paste of the whole log was cut off somewhere past 25,000 characters
   function ybLogParts() {       // newest part first; lines inside a part stay oldest to newest
     var l = ybLogList(), out = [], end = l.length, size = 0;
@@ -3494,13 +3552,15 @@
   // v117 (26 Dec log, N1 to Century City: "Take exit 10 onto the N1" while leaving the N1): at an exit TomTom's road number can still be
   // the freeway being left. Such an exit, and the forks on its ramp, say the street (or the signboard) instead of that number.
   function markLeaving(list) {
-    var cur = '', left = '';
+    var cur = '', left = '', name = '';
     list.forEach(function (s) {
       var round = s.type === 'roundabout' || s.type === 'rotary';
       if (s.exitNo && !round && s.road && s.road === cur) { s.leaves = true; left = s.road; }
       else if (left && s.type === 'fork' && s.road === left) s.leaves = true;
       else if (s.type !== 'stop') left = '';
+      if (s.leaves && s.name && s.name === name) s.same = true;   // v119: "Take exit 11 onto Settlers Way" while on Settlers Way
       if (s.road) cur = s.road;
+      if (s.name) name = s.name;
     });
   }
   // "turn left onto Main Road"
@@ -3514,7 +3574,7 @@
     }
     // v79h: a freeway exit says its number, a fork on a numbered road says the road ("Take exit 11 onto the M17", "Keep left onto the M17")
     var tgt = st.road ? ' onto the ' + st.road : st.name ? ' onto ' + st.name : '';
-    if (st.leaves) tgt = st.name && st.name !== st.road ? ' onto ' + st.name : st.sign && st.sign !== st.road ? ' towards ' + st.sign : '';   // v117
+    if (st.leaves) tgt = st.name && st.name !== st.road && !st.same ? ' onto ' + st.name : st.sign && st.sign !== st.road ? ' towards ' + st.sign : '';   // v117
     if (st.exitNo && st.type !== 'roundabout' && st.type !== 'rotary') return 'Take exit ' + st.exitNo + tgt;
     if (st.type === 'fork') return 'Keep ' + (w || 'straight') + tgt;
     if (st.modifier === 'uturn') return 'Make a U-turn';
@@ -3667,6 +3727,18 @@
     if (blindSaid >= 0) { if (good && stepIdx === blindSaid && good.d > 150) said = {}; blindSaid = -1; }   // the car had stood still: the real calls must still come
   }
   setInterval(navBlind, 1000);
+  // v119 (26 Dec 20:02 to 20:11, v118): the car joined the route past its first turn (asked in a parking area on a rough fix), the turn was
+  // never "passed", and the app waited for it in silence for 9 km. A turn 60 m or more behind on the route line, three fixes running, is skipped.
+  var behindN = 0;
+  function behindCheck(lat, lon) {
+    var st = steps[stepIdx], al = st.type === 'arrive' || st.type === 'stop' ? null : stepAlong(st), car = al == null ? null : carOnRoute(lat, lon);
+    if (!car || car.off > 25 || car.along - al < 60 || !runsAlong(car.seg)) { behindN = 0; return; }
+    if (++behindN < 3) return;
+    behindN = 0;
+    var was = stepIdx;
+    skipTurnsBehind(lat, lon);
+    if (stepIdx !== was) dlog('turns behind the car skipped: ' + (stepIdx - was) + ', next ' + stepWords(steps[stepIdx]));
+  }
   function navUpdate(lat, lon) {
     if (!steps || stepIdx >= steps.length) return;
     if (lastAccM > WEAK_ACC_M) { wasWeak = true; navRender(roadLeft(steps[stepIdx], lat, lon, distM(lat, lon, steps[stepIdx].lat, steps[stepIdx].lon))); return; }
@@ -3675,6 +3747,7 @@
       var wc = carOnRoute(lat, lon);
       if (wc && wc.off <= 60 && runsAlong(wc.seg)) { wasWeak = false; skipTurnsBehind(lat, lon); }
     }
+    behindCheck(lat, lon);
     var st = steps[stepIdx];
     var d = distM(lat, lon, st.lat, st.lon);
     var isLast = st.type === 'arrive';
@@ -3720,6 +3793,7 @@
       early += ', then ' + bare.charAt(0).toLowerCase() + bare.slice(1);
     }
     if (muted) return;
+    if (onFoot()) { var fc = carOnRoute(lat, lon); if (!fc || fc.off > 40) return; }   // v119: walked away from the car
     // v79j: calls at about 1 km (freeway speed), 350 m, 200 m and "now", each once; a call is skipped when the one before it was
     // too close in distance to be worth saying again ("In 350 metres" then "In 200 metres" is fine, "In 260" then "In 200" is not)
     // v117 (24 Dec, five freeway turns: "In 350 metres, take ex-" cut by "In 200 metres" 5 to 7 s later): the first call and "now" come
@@ -4891,7 +4965,7 @@
     return (car ? (car.along / 1000).toFixed(1) + ' of ' + (total / 1000).toFixed(1) + ' km' : 'off the line') + ', ' + (off < OFF_ROUTE_M ? 'under ' + OFF_ROUTE_M : Math.round(off)) + ' m off' + (car ? ' (' + Math.round(car.off) + ' to the line)' : '') +
       ', next ' + stepWords(nxs) + (na != null && car ? ' in ' + Math.round(na - car.along) + ' m' : '') + ', prev ' + stepWords(pvs) + (pa != null && car ? ' ' + Math.round(car.along - pa) + ' m ago' : '') + ', step ' + stepIdx + ' of ' + (steps ? steps.length - 1 : 0);
   }
-  var weakLogAt = 0;
+  var weakLogAt = 0, footLogAt = 0;
   function checkRoute(lat, lon, coords, stamp) {
     if (!routePts || !toPt) return;
     // reached the next stop?
@@ -4961,6 +5035,10 @@
     }
     if (stopNotReached(lat, lon, min, now)) return;
     if (routing || now < rerouteHoldUntil) return;
+    if (onFoot()) {
+      if ((fast || far) && now - footLogAt > 60000) { footLogAt = now; dlog('reroute held back: walking pace, not driven for ' + Math.round((now - lastDroveT) / 60000) + ' min'); }
+      return;
+    }
     var since = now - lastReroute;
     var nextNm = steps && steps[stepIdx] && steps[stepIdx].name ? steps[stepIdx].name : '';
     var sameNext = !!nextNm && nextNm === lastRerouteNext && now - lastReroute < 120000;   // v111: asked again for the same next street (Dale Road x3, 24 Dec log)
@@ -4986,25 +5064,37 @@
   // v117 (26 Dec 09:21, Century City): GPS died in the parking garage, "arrived" (within 30 m) never came, and the trip stayed on for
   // hours: GPS service running, turns still waiting. Parked within PARK_M of the destination with no stops left and not
   // driving for PARK_MS now ends the trip.
-  var PARK_M = 250, PARK_MS = 240000, PARK_MOVE_M = 40, PARK_LEFT_M = 400, lastDroveLL = null, parkLL = null, parkT = 0;
+  var PARK_M = 250, PARK_MS = 240000, PARK_MOVE_M = 40, PARK_LEFT_M = 400, lastDroveLL = null, lastDroveT = 0, lastSeenKmh = 0, parkLL = null, parkT = 0;
   function noteDrove(lat, lon, kmh, acc) {
     if (acc > 50) return;
-    if (kmh != null && kmh >= 10) { lastDroveLL = { lat: lat, lon: lon }; if (steps && routeFromGps) noteTrip(); }
+    if (kmh != null) lastSeenKmh = kmh;
+    if (kmh != null && kmh >= 10) { lastDroveLL = { lat: lat, lon: lon }; lastDroveT = Date.now(); if (steps && routeFromGps) noteTrip(); }
     // the place the car has stood: any 40 m of movement (a slow queue too) starts the wait again
     if (!parkLL || distM(parkLL.lat, parkLL.lon, lat, lon) > PARK_MOVE_M) { parkLL = { lat: lat, lon: lon }; parkT = Date.now(); }
   }
-  function parkTick() {
-    if (!steps || !routePts || !toPt || !routeFromGps || routing || !lastDroveLL || !parkLL || !leftDest || viaList().length) return;
-    if (Date.now() - parkT < PARK_MS) return;
-    var d = distM(parkLL.lat, parkLL.lon, toPt.lat, toPt.lng), car = carOnRoute(parkLL.lat, parkLL.lon);
-    if (d > PARK_M || !car || routeCum[routeCum.length - 1] - car.along > PARK_LEFT_M) return;   // passing near it on the way somewhere: not there yet
-    dlog('trip ended: parked ' + Math.round(d) + ' m from the destination, standing for ' + Math.round((Date.now() - parkT) / 60000) + ' min');
+  // v119 (26 Dec 17:38, parked at the Waterfront and walked off): 3 reroutes and "Turn left now" on foot, trip on for 12 minutes more.
+  // On foot = drove on this trip, then nothing over 10 km/h for 2 minutes, and slow now. A traffic jam looks the same, so on the line nothing changes.
+  function onFoot() { return !!lastDroveLL && Date.now() - lastDroveT > 120000 && lastKmh != null && lastKmh < 8; }
+  function endParked(why) {
+    dlog('trip ended: ' + why);
     var pt = toPt, nm = toEl.value;
     wayDone(pt.lat, pt.lng);
     cancelRouting(); clearRoute(true); resetStops();
     flash('Trip ended: parked near your destination', false, 8000);
     offerSaveArrived(pt, nm);
     speak('Trip ended');
+  }
+  function parkTick() {
+    if (!steps || !routePts || !toPt || !routeFromGps || routing || !lastDroveLL || !parkLL || !leftDest || viaList().length) return;
+    var still = Date.now() - lastDroveT, me = lastLatLng, near = distM(lastDroveLL.lat, lastDroveLL.lon, toPt.lat, toPt.lng);
+    if (near <= 1000 && still > 300000 && me) {        // parked further off and walked away, or no GPS since (garage)
+      var c0 = carOnRoute(me.lat, me.lng);
+      if ((c0 && c0.off > OFF_ROUTE_M && distM(me.lat, me.lng, lastDroveLL.lat, lastDroveLL.lon) > 100) || (Date.now() - lastFixT > 300000 && lastSeenKmh < 15))   /* at the car (petrol, waiting for someone) or in a tunnel: the trip stays */ { endParked('left the car ' + Math.round(near) + ' m from the destination, not driving for ' + Math.round(still / 60000) + ' min'); return; }
+    }
+    if (Date.now() - parkT < PARK_MS) return;
+    var d = distM(parkLL.lat, parkLL.lon, toPt.lat, toPt.lng), car = carOnRoute(parkLL.lat, parkLL.lon);
+    if (d > PARK_M || !car || routeCum[routeCum.length - 1] - car.along > PARK_LEFT_M) return;   // passing near it on the way somewhere: not there yet
+    endParked('parked ' + Math.round(d) + ' m from the destination, standing for ' + Math.round((Date.now() - parkT) / 60000) + ' min');
   }
   setInterval(parkTick, 15000);
 
