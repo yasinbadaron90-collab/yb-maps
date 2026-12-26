@@ -1796,7 +1796,7 @@
     try {
       for (var i = 0; i < localStorage.length; i++) {
         var k = localStorage.key(i);
-        if (k && k.indexOf('yb-maps-') === 0 && k !== CAM_KEY && k !== ROADS_KEY && k !== WAYS_KEY && k !== TRIP_KEY && k !== TRIPS_KEY) o[k] = localStorage.getItem(k);   // caches stay behind
+        if (k && k.indexOf('yb-maps-') === 0 && k !== CAM_KEY && k !== ROADS_KEY && k !== WAYS_KEY && k !== TRIP_KEY && k !== TRIPS_KEY && k !== MAIL_CODE_KEY) o[k] = localStorage.getItem(k);   // caches stay behind
       }
     } catch (e) {}
     return JSON.stringify({ ybmaps: 1, data: o });
@@ -1848,7 +1848,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v119', YB_WEB_SEQ = 86;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v120', YB_WEB_SEQ = 87;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -2277,6 +2277,29 @@
       older.classList.toggle('hidden', i + 1 >= parts.length);
       copyText(ybLogPartText(parts, i), 'Copied ' + about(i) + '. Your paste must end with END OF PART ' + (i + 1) + '.');
     }
+    document.getElementById('mailtoggle').addEventListener('click', function () { document.getElementById('mailpanel').classList.toggle('hidden'); });
+    document.getElementById('mailsave').addEventListener('click', function () {   // v120: the code is checked with a small test mail before it is kept
+      var c = document.getElementById('mailin').value.trim(), msg = document.getElementById('mailmsg'), btn = this;
+      if (c.length < 12) { msg.textContent = 'Too short: use 12 characters or more.'; return; }
+      btn.disabled = true; msg.textContent = 'Checking\u2026';
+      mailPost({ code: c, test: 1 }).then(function (r) {
+        btn.disabled = false;
+        if (!r.ok) { msg.textContent = r.mine && r.st === 401 ? 'Wrong code. It must be the same as in Cloudflare.' : 'The mail service is not ready (' + r.st + '). Nothing was changed.'; return; }
+        var s = mailSt(); delete s.bad;
+        if (!s.end) s.end = ybLogSent().end || '';       // what he already copied by hand is not sent again
+        try { localStorage.setItem(MAIL_CODE_KEY, c); } catch (e) { msg.textContent = 'Could not save on this phone.'; return; }
+        mailStSave(s); document.getElementById('mailin').value = ''; document.getElementById('mailpanel').classList.add('hidden');
+        document.querySelector('#mailtoggle + .sw').classList.add('on');
+        msg.textContent = 'On. A test mail is on its way to your Gmail.';
+        setTimeout(mailSoon, 2000);
+      }, function () { btn.disabled = false; msg.textContent = 'No answer. Check your signal and tap Save again.'; });
+    });
+    var moff = document.getElementById('mailoff');
+    if (moff) moff.addEventListener('click', function () {
+      try { localStorage.removeItem(MAIL_CODE_KEY); localStorage.removeItem(MAIL_Q_KEY); } catch (e) {}
+      var s = mailSt(); delete s.bad; mailStSave(s);
+      document.querySelector('#mailtoggle + .sw').classList.remove('on'); moff.parentNode.remove(); document.getElementById('mailmsg').textContent = mailText();
+    });
     document.getElementById('logone').addEventListener('click', function () {   // v119
       var o = ybLogOne();
       if (!o) { idle(); return; }
@@ -2296,7 +2319,7 @@
         else copyPart(0);
       } catch (e) { copyPart(0); }
     });
-    document.getElementById('logclear').addEventListener('click', function () { ybLog = []; ybLogSave(); box.value = ''; box.classList.add('hidden'); older.classList.add('hidden'); parts = []; at = 0; lsay('Log cleared.'); });
+    document.getElementById('logclear').addEventListener('click', function () { ybLog = []; ybLogSave(); try { localStorage.removeItem(MAIL_Q_KEY); } catch (e) {} box.value = ''; box.classList.add('hidden'); older.classList.add('hidden'); parts = []; at = 0; lsay('Log cleared.'); });
   }
   function showSettings() {
     // tap the cog again to hide the panel
@@ -2332,6 +2355,14 @@
       '</div><div class="sec">Map data</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
       '</div><div class="sec">Places</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="bookmarks" type="button" class="btn2">\u2B50 Bookmarks (' + getPlaces().length + ') \u25B8</button></div>' +
       '</div>' + (window.__ybOta ? '<div class="sec">Drive log</div><div class="grp">' +
+      '<div class="srow"><button id="mailtoggle" type="button" class="btn2">\uD83D\uDCE7 Email my drives by itself \u25B8</button><span class="sw' + (mailCode() ? ' on' : '') + '" role="img" aria-label="Email my drives ' + (mailCode() ? 'on' : 'off') + '"></span></div>' +
+      '<div id="mailpanel" class="hidden">' +
+        '<p>After a drive the log goes to your own Gmail. It has street and place names, never GPS points. Type your private code once. It stays on this phone.</p>' +
+        '<div class="srow"><input id="mailin" type="password" placeholder="Private code (12 or more)" autocomplete="off">' +
+        '<button id="mailsave" type="button">Save</button></div>' +
+        (mailCode() ? '<div class="srow" style="margin-top:8px"><button id="mailoff" type="button" class="btn2">Turn off</button></div>' : '') +
+      '</div>' +
+      '<p id="mailmsg" class="state" style="margin:6px 0;font-size:13px;font-weight:400">' + esc(mailText()) + '</p>' +
       '<div class="srow"><button id="logone" type="button">\uD83D\uDCCB Copy my drives (one paste)</button></div>' +
       '<div class="srow"><button id="logshare" type="button" class="btn2">\uD83D\uDCE4 Share full log</button></div>' +
       '<div class="srow"><button id="logcopy" type="button" class="btn2">Full log, part by part</button><button id="logclear" type="button" class="btn2">Clear</button></div>' +
@@ -3328,10 +3359,13 @@
     return ybLog;
   }
   function ybLogSave() { clearTimeout(ybLogT); ybLogT = null; try { localStorage.setItem(YB_LOG_KEY, JSON.stringify(ybLogList())); } catch (e) {} }
-  function ybLogPush(t) {
-    var l = ybLogList(), d = new Date();
+  function ybStamp(d) {
     function p(n, w) { n = String(n); while (n.length < (w || 2)) n = '0' + n; return n; }
-    l.push(d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + p(d.getMilliseconds(), 3) + ' ' + String(t).slice(0, 600));
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + p(d.getMilliseconds(), 3);
+  }
+  function ybLogPush(t) {
+    var l = ybLogList();
+    l.push(ybStamp(new Date()) + ' ' + String(t).slice(0, 600));
     if (l.length > 2500) l.splice(0, l.length - 2500);   // v116: 2500 lines (trip lines every 15 s)
     if (!ybLogT) ybLogT = setTimeout(ybLogSave, 5000);
   }
@@ -3389,6 +3423,88 @@
       text: 'YB Maps SHORT log, web ' + YB_WEB_VER + ', ' + f + ' to ' + ybLogWhen(a[a.length - 1]) + (cut ? ' (older lines did not fit)' : '') + '\n' + t + '\nEND OF LOG' };
   }
   function ybLogMarkSent(o) { try { localStorage.setItem(YB_SENT_KEY, JSON.stringify({ from: o.from, end: o.end, at: Date.now() })); } catch (e) {} }
+  // v120: after a drive the short log goes to Yasin's own mailbox by itself (Cloudflare Worker, route /maps-log), so nobody copies it.
+  // Off until his private code is saved in Settings. It never runs while driving, sends every line once, in order, and keeps
+  // what did not go out for the next try (signal back, app opened, 5 to 60 minutes).
+  var MAIL_URL = 'https://wispy-thunder-bc04.yasin-badaron90.workers.dev/maps-log', MAIL_CODE_KEY = 'yb-maps-log-code', MAIL_ST_KEY = 'yb-app-log-mail', MAIL_Q_KEY = 'yb-app-log-mailq';
+  var MAIL_CHARS = 60000, MAIL_IDLE_MS = 300000, MAIL_DAY_MAX = 20, mailBusy = false, mailNext = 0, mailWait = 0, mailWhy = '', wheelsOn = false, wheelsN = 0, mailArrived = 0, mailMem = null;
+  function mailCode() { try { return localStorage.getItem(MAIL_CODE_KEY) || ''; } catch (e) { return ''; } }
+  function mailSt() {                   // mailMem: kept in memory too, so a full phone storage cannot make it send again
+    var o; try { o = JSON.parse(localStorage.getItem(MAIL_ST_KEY) || 'null') || {}; } catch (e) { o = {}; }
+    return mailMem ? JSON.parse(JSON.stringify(mailMem)) : o;
+  }
+  function mailStSave(o) { mailMem = JSON.parse(JSON.stringify(o)); try { localStorage.setItem(MAIL_ST_KEY, JSON.stringify(o)); return true; } catch (e) { return false; } }
+  function noteWheels(kmh) {            // one line per drive, with or without a route: this is how a log shows that he drove
+    if (Date.now() - lastDroveT > MAIL_IDLE_MS) wheelsOn = false;
+    wheelsN = kmh >= 15 ? wheelsN + 1 : 0;                                  // one wild GPS speed is not a drive
+    if (wheelsN < 3) return;
+    if (Date.now() - mailArrived > 60000) mailArrived = 0;                  // still rolling into the parking is not a new drive
+    if (!wheelsOn) { wheelsOn = true; dlog('drive started'); }
+  }
+  function mailNew() {                  // the oldest unsent lines that fit one mail: {from, end, text, more}, or null when there was no drive
+    var end = String(mailSt().end || ''), now = ybStamp(new Date()), l = ybLogList(), n, o, t;
+    if (end > now) { if (end < ybStamp(new Date(Date.now() + 86400000))) return null; end = ''; }   // the phone's clock was set back a little: wait; far ahead: it was wrong once
+    var a = l.filter(function (x) { var k = x.slice(0, 23); return k > end && k <= now; });
+    if (!a.some(function (x) { return / drive started/.test(x); }) && a.filter(function (x) { return / trip: .* ([2-9]\d|1[0-9]\d) km\/h,/.test(x); }).length < 2) return null;
+    var lost = end && l.length >= 2500 && l[0].slice(0, 23) > end;                 // the log keeps 2500 lines
+    n = a.length;
+    do { o = ybShort(a.slice(0, n), 1); t = o.join('\n'); if (t.length <= MAIL_CHARS) break; n = Math.floor(n * 0.7); } while (n > 1);
+    while (n < a.length && a[n].slice(0, 23) === a[n - 1].slice(0, 23)) n++;       // lines of the same moment stay together
+    var w = ybLogWhen(a[0]) + ' to ' + ybLogWhen(a[n - 1]);
+    return { from: a[0].slice(0, 23), end: a[n - 1].slice(0, 23), when: w, more: n < a.length,
+      text: 'YB Maps SHORT log, web ' + YB_WEB_VER + ', ' + w + (n < a.length ? ' (more in the next mail)' : '') + (lost ? ' (older lines were lost: the log was full)' : '') + '\n' + ybShort(a.slice(0, n), 1).join('\n') + '\nEND OF LOG' };
+  }
+  function mailPost(body) {             // text/plain and the code in the body: no extra permission request, nothing private in the address
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null, t = ctl && setTimeout(function () { ctl.abort(); }, 20000);
+    function off() { if (t) clearTimeout(t); }
+    return fetch(MAIL_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body), signal: ctl ? ctl.signal : undefined, cache: 'no-store' })
+      .then(function (r) { return r.json().then(function (j) { off(); return { st: r.status, ok: r.ok && !!j && j.maps === 1 && j.ok === true, mine: !!j && j.maps === 1 }; }, function () { off(); return { st: r.status, ok: false, mine: false }; }); },
+        function (e) { off(); throw e; });
+  }
+  function mailFail(why) { mailWhy = why; mailWait = Math.min(3600000, mailWait ? mailWait * 2 : 300000); mailNext = Date.now() + mailWait; }
+  function mailTick() {
+    var code = mailCode();
+    if (!code || mailBusy || !window.__ybOta || Date.now() < mailNext || mailSt().bad) return;
+    if (steps || routing || Date.now() - lastDroveT < (mailArrived ? 45000 : MAIL_IDLE_MS)) return;       // a trip is on, or the car moved a moment ago
+    if (navigator.onLine === false) return;
+    var st = mailSt(), day = new Date().toDateString(), n = st.day === day ? st.n || 0 : 0;
+    if (n >= MAIL_DAY_MAX) return;
+    var o = null;                       // a mail without an answer goes out again exactly as it was: the mail service then knows it is the same one
+    try { o = JSON.parse(localStorage.getItem(MAIL_Q_KEY) || 'null'); } catch (e) {}
+    if (!o || !o.text || !o.end || o.end <= String(st.end || '')) {
+      o = mailNew();
+      if (!o) return;
+      try { localStorage.setItem(MAIL_Q_KEY, JSON.stringify(o)); } catch (e) { mailFail('phone storage is full'); return; }
+      wheelsOn = false;                 // what he drives from here on belongs to the next mail and gets its own "drive started"
+    }
+    mailBusy = true;
+    mailPost({ code: code, from: o.from, end: o.end, when: o.when, text: o.text }).then(function (r) {
+      mailBusy = false;
+      var s = mailSt();
+      if (r.ok) {
+        s.end = o.end; s.at = Date.now(); s.when = o.when; s.day = day; s.n = n + 1;
+        mailStSave(s);
+        try { localStorage.removeItem(MAIL_Q_KEY); } catch (e) {}
+        mailWait = 0; mailWhy = ''; mailNext = Date.now() + (o.more ? 5000 : 60000);
+        dlog('log mailed: ' + o.when);
+      } else if (r.mine && (r.st === 413 || r.st === 400)) {          // too big: cut it smaller next time, so it never blocks later drives
+        try { localStorage.removeItem(MAIL_Q_KEY); } catch (e) {}
+        MAIL_CHARS = Math.max(8000, Math.floor(MAIL_CHARS / 2)); mailFail('mail too big');
+      } else if (r.mine && r.st === 401) { if (mailCode() === code) { s.bad = 1; mailStSave(s); mailWhy = ''; } }       // wrong code: wait for a new one
+      else mailFail('server said ' + r.st);
+    }, function () { mailBusy = false; mailFail('no signal'); });
+  }
+  function mailSoon() { mailNext = 0; mailWait = 0; mailTick(); }
+  setInterval(mailTick, 30000);
+  setTimeout(mailTick, 15000);
+  window.addEventListener('online', function () { setTimeout(mailSoon, 3000); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(mailSoon, 3000); });
+  function mailText() {
+    var s = mailSt();
+    if (!mailCode()) return 'Off. Your drives stay on this phone until you copy them.';
+    if (s.bad) return 'The code is wrong. Type the same code as in Cloudflare.';
+    return 'On. ' + (s.at ? 'Last mail: ' + s.when + '.' : 'Nothing mailed yet.') + (mailWhy ? ' Waiting to try again (' + mailWhy + ').' : '');
+  }
   var YB_PART_CHARS = 15000;    // v101: a paste of the whole log was cut off somewhere past 25,000 characters
   function ybLogParts() {       // newest part first; lines inside a part stay oldest to newest
     var l = ybLogList(), out = [], end = l.length, size = 0;
@@ -3845,6 +3961,7 @@
     offSince = 0;
     armed = false; fastReset();
     navReset(arrived === true);
+    if (arrived === true) mailArrived = Date.now();   // v120: at the destination the log may go out sooner
     gpsRestArm();     // v86
     tripEl.classList.add('hidden');
     if (!keepResults) resultsEl.innerHTML = '';
@@ -5067,7 +5184,7 @@
   var PARK_M = 250, PARK_MS = 240000, PARK_MOVE_M = 40, PARK_LEFT_M = 400, lastDroveLL = null, lastDroveT = 0, lastSeenKmh = 0, parkLL = null, parkT = 0;
   function noteDrove(lat, lon, kmh, acc) {
     if (acc > 50) return;
-    if (kmh != null) lastSeenKmh = kmh;
+    if (kmh != null) { lastSeenKmh = kmh; noteWheels(kmh); }
     if (kmh != null && kmh >= 10) { lastDroveLL = { lat: lat, lon: lon }; lastDroveT = Date.now(); if (steps && routeFromGps) noteTrip(); }
     // the place the car has stood: any 40 m of movement (a slow queue too) starts the wait again
     if (!parkLL || distM(parkLL.lat, parkLL.lon, lat, lon) > PARK_MOVE_M) { parkLL = { lat: lat, lon: lon }; parkT = Date.now(); }
