@@ -1081,7 +1081,7 @@
   function markStopDone(s) {
     if (!s || s.done) return;
     s.done = true;
-    if (steps) saveTrip(true);
+    if (steps) { saveTrip(true); if (s.pt) wayDone(s.pt.lat, s.pt.lng); }
     drawStopMarkers();
     setTripText();
     var nm = s.input.value.trim();
@@ -1796,7 +1796,7 @@
     try {
       for (var i = 0; i < localStorage.length; i++) {
         var k = localStorage.key(i);
-        if (k && k.indexOf('yb-maps-') === 0 && k !== CAM_KEY && k !== ROADS_KEY) o[k] = localStorage.getItem(k);   // caches stay behind
+        if (k && k.indexOf('yb-maps-') === 0 && k !== CAM_KEY && k !== ROADS_KEY && k !== WAYS_KEY && k !== TRIP_KEY && k !== TRIPS_KEY) o[k] = localStorage.getItem(k);   // caches stay behind
       }
     } catch (e) {}
     return JSON.stringify({ ybmaps: 1, data: o });
@@ -1848,7 +1848,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v117', YB_WEB_SEQ = 84;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v118', YB_WEB_SEQ = 85;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -2321,6 +2321,8 @@
         '<button id="stylesave" type="button">Save</button></div>' +
         (cartoKey() ? '<div class="srow" style="margin-top:8px"><button id="styleoff" type="button" class="btn2">Back to standard map</button></div>' : '') +
       '</div>' +
+      '<div class="srow" style="margin-top:8px"><button id="waystoggle" type="button" class="btn2">\uD83D\uDEE3 Use my usual roads</button><span class="sw' + (waysOn() ? ' on' : '') + '" role="img" aria-label="Usual roads ' + (waysOn() ? 'on' : 'off') + '"></span></div>' +
+      '<div class="srow" style="margin-top:8px"><button id="waysforget" type="button" class="btn2">Forget my roads (' + waysList().length + ' drives kept on this phone)</button></div>' +
       '</div><div class="sec">Map data</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="limpanel" type="button" class="btn2">🚩 Road speed limits (' + lsGet(FLAGS_KEY, []).length + ' flagged)</button></div>' +
       '</div><div class="sec">Places</div><div class="grp"><div class="srow" style="margin-top:8px"><button id="bookmarks" type="button" class="btn2">\u2B50 Bookmarks (' + getPlaces().length + ') \u25B8</button></div>' +
       '</div>' + (window.__ybOta ? '<div class="sec">Drive log</div><div class="grp">' +
@@ -2426,6 +2428,18 @@
         }).then(function () { ob.disabled = false; }, function (e) { ob.disabled = false; om.textContent = 'Failed (' + esc(String(e && e.message || e)) + '). Check signal and try again.'; });
       });
     })();
+    document.getElementById('waystoggle').addEventListener('click', function () {   // v118
+      var on = !waysOn(); try { localStorage.setItem(WAYS_OFF_KEY, on ? '0' : '1'); } catch (e) {}
+      if (!on) wayRec = null;
+      this.parentNode.querySelector('.sw').classList.toggle('on', on);
+      flash(on ? 'Your usual roads are used' : 'Usual roads off: TomTom\u2019s route only', false, 3000);
+    });
+    document.getElementById('waysforget').addEventListener('click', function () {
+      if (!confirm('Forget the roads learned so far?')) return;
+      try { localStorage.setItem(WAYS_KEY, '[]'); } catch (e) {}      // an empty list, not removed: the phone\u2019s copy would bring it back
+      wayRec = null;
+      this.textContent = 'Forget my roads (0 drives kept on this phone)';
+    });
     document.getElementById('movetoggle').addEventListener('click', function () {
       var open = document.getElementById('movepanel').classList.toggle('hidden') === false;
       this.textContent = '📦 Move settings to another app ' + (open ? '▾' : '▸');
@@ -3760,7 +3774,7 @@
     gpsRestArm();     // v86
     tripEl.classList.add('hidden');
     if (!keepResults) resultsEl.innerHTML = '';
-    if (!keepTraffic) { saveTrip(false); editingTrip = false; syncBarMode(); updateTrafficUi(); applyRotation(); }
+    if (!keepTraffic) { saveTrip(false); wayRec = null; waysPaused = false; editingTrip = false; syncBarMode(); updateTrafficUi(); applyRotation(); }
   }
 
   var routeCtl = null;
@@ -3885,19 +3899,211 @@
     };
   }
 
+  // ---------- v118: your usual roads ----------
+  // Every leg (start to pickup, pickup to destination) where the driver left the suggested route is kept as the road really driven, on
+  // this phone only ('yb-maps-ways'). When two such drives to the same place share their last stretch, and the driver's own turn is in
+  // it, that stretch is "usual": the next route to that place is asked from TomTom along it (supportingPoints), so it still has live
+  // traffic and directions. The quicker route is used instead when the usual one costs too much time, is closed, or anything looks odd.
+  var WAYS_KEY = 'yb-maps-ways', WAYS_OFF_KEY = 'yb-maps-ways-off', WAY_END_M = 150, WAY_NEAR_M = 40, WAYS_MAX = 60, WAYS_PER_END = 8;
+  var wayRec = null, waysPaused = false, waysCache = { raw: null, list: [] };
+  function waysOn() { try { return localStorage.getItem(WAYS_OFF_KEY) !== '1'; } catch (e) { return true; } }
+  function encPts(pts) {                 // Google polyline text, 1e-5 degrees
+    var out = '', la = 0, lo = 0;
+    function put(v) { v = v < 0 ? ~(v << 1) : v << 1; while (v >= 32) { out += String.fromCharCode((32 | (v & 31)) + 63); v >>= 5; } out += String.fromCharCode(v + 63); }
+    pts.forEach(function (p) { var a = Math.round(p.lat * 1e5), o = Math.round(p.lon * 1e5); put(a - la); put(o - lo); la = a; lo = o; });
+    return out;
+  }
+  function decPts(t) {
+    var i = 0, la = 0, lo = 0, out = [];
+    function get() { var b, sh = 0, v = 0; do { b = t.charCodeAt(i++) - 63; if (!(b >= 0)) throw new Error('bad way'); v |= (b & 31) << sh; sh += 5; } while (b >= 32); return v & 1 ? ~(v >> 1) : v >> 1; }
+    while (i < t.length) { la += get(); lo += get(); out.push({ lat: la / 1e5, lon: lo / 1e5 }); }
+    return out;
+  }
+  function wayLine(pts) { return lineOf(pts.map(function (p) { return [p.lon, p.lat]; })); }
+  function thinPts(pts, tol) {           // drops points that lie on the line between their neighbours
+    if (pts.length < 3) return pts.slice();
+    var keep = [0], st = [[0, pts.length - 1]], mark = {};
+    while (st.length) {
+      var s = st.pop(), m = 0, k = -1;
+      for (var i = s[0] + 1; i < s[1]; i++) { var d = distToSegM(pts[i], pts[s[0]], pts[s[1]]); if (d > m) { m = d; k = i; } }
+      if (m > tol) { mark[k] = 1; st.push([s[0], k], [k, s[1]]); }
+    }
+    for (var j = 1; j < pts.length - 1; j++) if (mark[j]) keep.push(j);
+    keep.push(pts.length - 1);
+    return keep.map(function (x) { return pts[x]; });
+  }
+  function pointAt(line, m) {
+    var i = 0; while (i < line.pts.length - 2 && line.cum[i + 1] < m) i++;
+    var len = line.cum[i + 1] - line.cum[i], t = len ? Math.max(0, Math.min(1, (m - line.cum[i]) / len)) : 0, a = line.pts[i], b = line.pts[i + 1];
+    return { lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t, seg: i };
+  }
+  function lineLen(l) { return l.cum[l.cum.length - 1]; }
+  function segBrg(l, i) { return bearing({ lat: l.pts[i].lat, lng: l.pts[i].lon }, { lat: l.pts[i + 1].lat, lng: l.pts[i + 1].lon }); }
+  function apart(a, b, tol) {            // metres of line a that are not at line b
+    var n = 0;
+    for (var m = 0; m <= lineLen(a); m += 25) { var p = pointAt(a, m), q = projectOn(b.pts, b.cum, p.lat, p.lon, 0); if (!q || q.off > tol) n += 25; }
+    return n;
+  }
+  function waysList() {
+    var raw = null; try { raw = localStorage.getItem(WAYS_KEY); } catch (e) {}
+    if (raw === waysCache.raw) return waysCache.list;
+    var l = []; try { l = JSON.parse(raw || '[]'); } catch (e) {}
+    waysCache = { raw: raw, list: (Array.isArray(l) ? l : []).map(function (x) {
+      try { var pts = decPts(String(x.p)); return pts.length > 1 && isFinite(x.e[0]) && isFinite(x.e[1]) && Array.isArray(x.d) ? { src: x, e: x.e, d: x.d, line: wayLine(pts) } : null; } catch (e) { return null; }
+    }).filter(Boolean) };
+    return waysCache.list;
+  }
+  // --- keeping the road driven
+  function wayFix(lat, lon, acc, kmh) {
+    if (!waysOn() || !steps || !routePts || !routeFromGps || !toPt || acc > 25 || kmh == null || kmh < 5) return;
+    if (!wayRec) wayRec = { pts: [], len: 0, dev: [], gen: -1, along: null };
+    var w = wayRec, car = carOnRoute(lat, lon), on = !!car && car.off <= 20, add = [];
+    if (on && w.gen === routeGen && w.along != null) {
+      if (car.along <= w.along && w.along - car.along < 60) return;               // GPS wobble
+      if (car.along > w.along && car.along - w.along < 500) for (var i = 0; i < routePts.length; i++) if (routeCum[i] > w.along && routeCum[i] < car.along) add.push(routePts[i]);
+    }
+    add.push(on ? { lat: car.pt.lat, lon: car.pt.lon } : { lat: lat, lon: lon });
+    var last = w.pts[w.pts.length - 1];
+    if (last && distM(last.lat, last.lon, add[0].lat, add[0].lon) > 250) { w.pts = []; w.len = 0; w.dev = []; }   // a hole (tunnel, GPS lost): keep only what comes after it
+    add.forEach(function (p) {
+      var l = w.pts[w.pts.length - 1], d = l ? distM(l.lat, l.lon, p.lat, p.lon) : 0;
+      if (l && d < 3) return;
+      w.len += d; w.pts.push({ lat: p.lat, lon: p.lon });
+    });
+    w.gen = routeGen; w.along = on ? car.along : null;
+  }
+  function wayLeft(acc) {                // the driver took another road than the route
+    if (routeOpts[routeSel] && routeOpts[routeSel].usual && acc <= 25) waysPaused = true;      // left the usual road too (closed, jam): do not lead back to it on this leg
+    if (wayRec && wayRec.pts.length && acc <= 25 && lastKmh != null && lastKmh >= 10) wayRec.dev.push(wayRec.len);
+  }
+  function wayDone(lat, lon) {           // a pickup or the destination was reached
+    var w = wayRec; wayRec = null; waysPaused = false;
+    try {
+      if (!w || !w.dev.length || w.len < 300 || w.pts.length < 2 || !waysOn()) return;
+      var e = w.pts[w.pts.length - 1];
+      if (distM(e.lat, e.lon, lat, lon) > WAY_END_M) return;
+      var pts = thinPts(w.pts, 4);
+      if (pts.length > 2000) return;
+      var rec = { e: [Number(lat.toFixed(5)), Number(lon.toFixed(5))], at: Date.now(), d: w.dev.slice(-20).map(function (x) { return Math.round(w.len - x); }), p: encPts(pts) };
+      var n = 0, l = [rec].concat(waysList().map(function (x) { return x.src; })).filter(function (x) {
+        return distM(x.e[0], x.e[1], lat, lon) > WAY_END_M || ++n <= WAYS_PER_END;
+      }).slice(0, WAYS_MAX);
+      localStorage.setItem(WAYS_KEY, JSON.stringify(l));
+      dlog('usual roads: kept this drive, ' + (w.len / 1000).toFixed(1) + ' km, own turns ' + w.dev.length + ', drives kept to this place ' + n);
+    } catch (e2) { dlog('usual roads: not kept (' + String(e2 && e2.message).slice(0, 40) + ')'); }
+  }
+  // --- using it
+  // stretches to b that two drives share, newest first
+  var tailsCache = {};
+  function usualTails(b) {               // worked out once per place, until another drive is kept (it takes a moment on a phone)
+    var l = waysList(), k = b.lat.toFixed(4) + ',' + b.lng.toFixed(4);
+    if (tailsCache.of !== l) tailsCache = { of: l, at: {} };
+    return tailsCache.at[k] || (tailsCache.at[k] = usualTails0(b));
+  }
+  function usualTails0(b) {
+    var l = waysList().filter(function (x) { return distM(x.e[0], x.e[1], b.lat, b.lng) <= WAY_END_M; }).slice(0, 4), out = [];
+    l.forEach(function (w, i) {
+      var L1 = lineLen(w.line), best = 0;
+      for (var j = i + 1; j < l.length; j++) {
+        var v = l[j], T = 0, miss = 0;
+        for (var m = 0; m <= L1; m += 50) {
+          var p = pointAt(w.line, L1 - m), q = projectOn(v.line.pts, v.line.cum, p.lat, p.lon, 0);
+          if (q && q.off <= WAY_NEAR_M) { T = m; miss = 0; } else if (++miss >= 2) break;
+        }
+        var own = function (x) { return x.d.some(function (d) { return d <= T; }); };
+        if (T > best && own(w) && own(v)) best = T;
+      }
+      if (best >= 100) {
+        var from = Math.max(0, L1 - best), s = pointAt(w.line, from);
+        out.push(wayLine([{ lat: s.lat, lon: s.lon }].concat(w.line.pts.slice(s.seg + 1))));
+      }
+    });
+    return out;
+  }
+  // the points to send for one leg, or null when the suggested route is already the usual one (or nothing is known)
+  function usualPlan(legPts, a, b, hdg, isReroute) {
+    if (legPts.length < 2) return null;
+    var fast = wayLine(legPts), tails = usualTails(b);
+    for (var i = 0; i < tails.length; i++) {
+      var t = tails[i], cut = null, head = [], pa = projectOn(t.pts, t.cum, fast.pts[0].lat, fast.pts[0].lon, 0, 300);
+      if (pa && pa.off <= WAY_NEAR_M && lineLen(t) - pa.along >= 200 && (hdg == null || angDiff(segBrg(t, pa.seg), hdg) <= 60)) cut = pa;
+      else {                             // the suggested route joins the usual stretch further on
+        for (var m = 0; m < lineLen(fast); m += 25) {
+          var p = pointAt(fast, m), q = projectOn(t.pts, t.cum, p.lat, p.lon, 0);
+          if (q && q.off <= 25 && lineLen(t) - q.along >= 100 && angDiff(segBrg(t, q.seg), segBrg(fast, p.seg)) <= 40) { cut = q; head = fast.pts.slice(0, p.seg + 1); break; }
+        }
+      }
+      if (!cut) continue;
+      var pts = head.concat([{ lat: cut.pt.lat, lon: cut.pt.lon }], t.pts.slice(cut.seg + 1)), pl = wayLine(pts);
+      return apart(pl, fast, 30) < 75 ? null : pl;
+    }
+    return null;
+  }
+  function legLine(leg) { return (leg.points || []).map(function (p) { return { lat: p.latitude, lon: p.longitude }; }); }
+  function closedRoad(raw) { return (raw.sections || []).some(function (x) { return x.simpleCategory === 'ROAD_CLOSURE'; }); }
+  function askUsualLeg(plan, a, b, key, signal, ms) {     // one leg along the usual road; fails when the answer is not that road
+    var s = plan.pts[0], url = ttRouteUrl(s.lat + ',' + s.lon + ':' + b.lat + ',' + b.lng, key) + '&maxAlternatives=0&reconstructionMode=track';   // track: TomTom's mode for a recorded drive, keeps to road rules (update may give an illegal route)
+    return fetchJson(url, ms, { method: 'POST', signal: signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ supportingPoints: plan.pts.map(function (p) { return { latitude: p.lat, longitude: p.lon }; }) }) }).then(function (d) {
+      var raw = d && d.routes && d.routes[0];
+      if (!raw || !raw.summary || !raw.guidance || !(raw.guidance.instructions || []).length) throw new Error('no directions');
+      if (closedRoad(raw)) throw new Error('road closed');
+      var rt = fromTomTom(raw), l = wayLine(rt.geometry.coordinates.map(function (c) { return { lat: c[1], lon: c[0] }; }));
+      if (l.pts.length < 2 || apart(l, plan, 40) > 150 || apart(plan, l, 40) > 150 || Math.abs(lineLen(l) - lineLen(plan)) > Math.max(150, lineLen(plan) * 0.03)) throw new Error('answer is another road');
+      return rt;
+    });
+  }
+  function joinLegs(rs) {
+    var o = { tsec: [], geometry: { coordinates: [] }, distance: 0, duration: 0, delay: 0, legs: [] };
+    rs.forEach(function (x) {
+      var k = o.geometry.coordinates.length;
+      (x.tsec || []).forEach(function (t) { o.tsec.push({ s: t.s + k, e: t.e + k, mag: t.mag }); });
+      o.geometry.coordinates = o.geometry.coordinates.concat(x.geometry.coordinates);
+      o.distance += x.distance; o.duration += x.duration; o.delay += x.delay || 0;
+      o.legs = o.legs.concat(x.legs);
+    });
+    return o;
+  }
+  // fast = TomTom's own answer (always usable). Resolves with the route to use, never rejects.
+  function withUsual(raw, fast, a, via, b, key, signal, isReroute, hdg) {
+    var plans, pts = [a].concat(via, [b]), t0 = Date.now(), ms = isReroute ? 2000 : 4000;   // the suggested route is ready: do not keep the driver waiting
+    try {
+      if (!waysOn() || !routeFromGps || !raw || !raw.legs || raw.legs.length !== pts.length - 1) return Promise.resolve(fast);
+      plans = raw.legs.map(function (leg, i) { return !i && waysPaused ? null : usualPlan(legLine(leg), pts[i], pts[i + 1], i ? null : hdg, isReroute && !i); });
+    } catch (e) { dlog('usual roads: skipped (' + String(e && e.message).slice(0, 60) + ')'); return Promise.resolve(fast); }
+    if (!plans.some(Boolean)) return Promise.resolve(fast);
+    return Promise.all(plans.map(function (pl, i) {
+      if (pl) return askUsualLeg(pl, pts[i], pts[i + 1], key, signal, ms);
+      return fetchJson(ttRouteUrl(pts[i].lat + ',' + pts[i].lng + ':' + pts[i + 1].lat + ',' + pts[i + 1].lng, key) + '&maxAlternatives=0' + (i || hdg == null ? '' : '&vehicleHeading=' + hdg), ms, { signal: signal })
+        .then(function (d) { return fromTomTom(d.routes[0]); });
+    })).then(function (rs) {
+      var u = joinLegs(rs), more = u.duration - fast.duration, max = Math.min(300, 60 + fast.duration * 0.25);
+      if (!(u.duration > 0) || !(u.distance > 0)) throw new Error('empty answer');
+      dlog('usual roads: ' + Math.round(more) + ' s against the suggested route (' + Math.round(max) + ' s allowed), ' + (more <= max ? 'used' : 'not used') + ', asked in ' + (Date.now() - t0) + ' ms');
+      if (more <= max) { u.usual = true; return u; }
+      fast.usualSlow = Math.round(more / 60);
+      return fast;
+    }).catch(function (e) {
+      if (!signal.aborted) dlog('usual roads: not used, ' + String(e && (e.status || e.message)).slice(0, 60));
+      return fast;
+    });
+  }
+
   function ttRouteUrl(path, key) {
     return 'https://api.tomtom.com/routing/1/calculateRoute/' + path +
       '/json?key=' + encodeURIComponent(key) +
       '&traffic=true&routeType=fastest&travelMode=car&computeTravelTimeFor=all&sectionType=traffic&instructionsType=text&language=en-GB';
   }
-  function fetchTomTomRoutes(a, b, signal, key, via, hdg) {
+  function fetchTomTomRoutes(a, b, signal, key, via, hdg, isReroute) {
     via = via || [];
     var path = [a].concat(via, [b]).map(function (p) { return p.lat + ',' + p.lng; }).join(':');
     var url = ttRouteUrl(path, key) + '&maxAlternatives=0' + (hdg == null ? '' : '&vehicleHeading=' + hdg);
     return fetchJson(url, 10000, { signal: signal })
       .then(function (d) {
         if (!d.routes || !d.routes.length) throw new Error('no route');
-        return d.routes.map(fromTomTom).filter(function (x) { return x.geometry.coordinates.length > 1; });
+        var rs = d.routes.map(fromTomTom).filter(function (x) { return x.geometry.coordinates.length > 1; });
+        if (rs.length !== 1) return rs;
+        return withUsual(d.routes[0], rs[0], a, via, b, key, signal, isReroute, hdg).then(function (x) { return [x]; });   // v118
       });
   }
 
@@ -3925,7 +4131,7 @@
       });
     };
     if (!key || (isReroute && Date.now() < ttRefusedUntil)) return free();
-    return fetchTomTomRoutes(a, b, signal, key, via, hdg).then(function (rs) {
+    return fetchTomTomRoutes(a, b, signal, key, via, hdg, isReroute).then(function (rs) {
       if (!rs.length) throw new Error('no route');
       return rs;
     }).then(function (rs) { ttRouteErr = ''; if (!isReroute) offCompare(a, b, via, rs[0]); return rs; }, function (err) {
@@ -4041,7 +4247,7 @@
   }
   // Says that a route was set. "Live traffic" only for a TomTom route (it alone has traffic stretches)
   function announceRoute(rt) {
-    var words = 'Route set, about ' + spokenDur(rt.duration) + (rt.tsec ? ' with live traffic' : (rt.offline ? '. Offline route, no live traffic' : '. No live traffic'));
+    var words = 'Route set, ' + (rt.usual ? 'your usual way, ' : '') + 'about ' + spokenDur(rt.duration) + (rt.tsec ? ' with live traffic' : (rt.offline ? '. Offline route, no live traffic' : '. No live traffic')) + (rt.usualSlow >= 1 ? '. Your usual way is ' + rt.usualSlow + (rt.usualSlow === 1 ? ' minute' : ' minutes') + ' slower now' : '');
     var why = rt.tsec ? '' : (rt.offline ? ' (offline roads, no signal)' : !getKey() ? ' (no TomTom key saved)' : (ttRouteErr ? ' (' + ttRouteErr + ')' : ''));   // v66: say why there is no live traffic
     flash(words + why + (routeViaS.length ? '. With stops: no automatic quicker route' : ''), false, 6000);
     // v65: "Route set" is background news: skipped if a turn instruction or "Stop reached" (drive log: heard 5-8 s late, 3 times at one stop) holds it up
@@ -4061,7 +4267,7 @@
     routeViaS = viaS || [];
     if (mode === 'new') {
       leftDest = false; routeStartPt = lastLatLng || a; editingTrip = false;
-      lastDroveLL = null; tripNoted = false;   // v117: only driving on this trip counts for parkTick and the last-trip card
+      lastDroveLL = null; tripNoted = false; wayRec = null; waysPaused = false;   // v117: only driving on this trip counts for parkTick and the last-trip card
       routeInputs = { toText: toEl.value, fromText: fromEl.value, fromPt: fromPt };
       lastSwitchAt = 0;
       checkFails = 0; checkWaitUntil = 0;
@@ -4249,7 +4455,7 @@
     if (!blocked) {
       if (why === 'Blockage') return { bad: 'road block not confirmed' };
       if (closed(raw[1])) return { keep: 'new route has a closed road' };
-      if (saved < SAVE_MIN_S) return { keep: 'no way 2 min quicker' };
+      if (saved < (routeOpts[routeSel] && routeOpts[routeSel].usual ? 300 : SAVE_MIN_S)) return { keep: 'no way 2 min quicker' };   // v118: 5 min before leaving the usual roads
     }
 
     var car = carOnRoute(lat, lon);
@@ -4717,6 +4923,7 @@
       setStatus('You have arrived');
       setTimeout(function () { setStatus(''); }, 4000);
       var wasNav = !!steps;
+      wayDone(toPt.lat, toPt.lng);   // v118
       var arrPt = toPt, arrName = toEl.value;
       cancelRouting();   // a reroute still loading must not bring the route back
       clearRoute(true);
@@ -4759,6 +4966,7 @@
     var sameNext = !!nextNm && nextNm === lastRerouteNext && now - lastReroute < 120000;   // v111: asked again for the same next street (Dale Road x3, 24 Dec log)
     if ((fast && since > rerouteGap(sameNext ? Math.max(FAST_GAP_MS, 25000) : FAST_GAP_MS)) || (far && since > rerouteGap(sameNext ? Math.max(REROUTE_GAP_MS, 25000) : REROUTE_GAP_MS))) {
       lastReroute = now; lastRerouteNext = nextNm;
+      wayLeft(coords && coords.accuracy != null ? coords.accuracy : 999);   // v118
       unarmedReroutes++;
       // drive log: why, and where in words (the log never holds coordinates): how far along the route, the street the car
       // is on and the street the route wanted next, so a needless reroute can be told from a real one
@@ -4792,6 +5000,7 @@
     if (d > PARK_M || !car || routeCum[routeCum.length - 1] - car.along > PARK_LEFT_M) return;   // passing near it on the way somewhere: not there yet
     dlog('trip ended: parked ' + Math.round(d) + ' m from the destination, standing for ' + Math.round((Date.now() - parkT) / 60000) + ' min');
     var pt = toPt, nm = toEl.value;
+    wayDone(pt.lat, pt.lng);
     cancelRouting(); clearRoute(true); resetStops();
     flash('Trip ended: parked near your destination', false, 8000);
     offerSaveArrived(pt, nm);
@@ -4878,7 +5087,8 @@
       var me = lastLatLng;
       var ahead = words.group.filter(function (g) {
         return distM(me.lat, me.lng, g.c.lat, g.c.lon) <= CAM_CLEAR_M &&
-               angDiff(bearing(me, L.latLng(g.c.lat, g.c.lon)), heading) <= 90;
+               angDiff(bearing(me, L.latLng(g.c.lat, g.c.lon)), heading) <= 90 &&
+               camAhead(g.c, me.lat, me.lng, distM(me.lat, me.lng, g.c.lat, g.c.lon)) != null;   // v118: the route may have changed meanwhile
       });
       if (!ahead.length) return null;                       // passed
       var slow = ahead.some(function (g) { return g.lim != null && lastKmh != null && lastKmh > g.lim + 3; });
@@ -4889,15 +5099,59 @@
     speak(words, 'cam');
   }
   var CAM_MIN_MS = 5;   // 18 km/h
+  // v118 (Yasin 26 Dec: "only if it's on the route I'm taking"): metres to a camera ahead on the way being driven, or null.
+  // With a route: the camera must be at the route line, ahead. Without one: on the road the car is on.
+  // Before, any camera within 500 m and 45 degrees of straight ahead was called, on side roads and across the freeway too.
+  function camRoad(c) {          // the road nearest to the camera (from the roads kept on the phone), or null when unknown
+    var ways = roadsHere(c.lat, c.lon), best = null, bd = 30;
+    (ways || []).forEach(function (w) {
+      if (!nearBB(w, c.lat, c.lon, 30)) return;
+      for (var i = 0; i < w.geometry.length - 1; i++) {
+        var a = w.geometry[i], b = w.geometry[i + 1], d = distToSegM(c, a, b);
+        if (d < bd) { bd = d; best = { w: w, d: d, brg: bearing({ lat: a.lat, lng: a.lon }, { lat: b.lat, lng: b.lon }) }; }
+      }
+    });
+    return best;
+  }
+  function wayName(w) { return w && w.tags ? w.tags.name || w.tags.ref || '' : ''; }
+  function sameRoad(a, b) { a = a || {}; b = b || {}; return (!a.name && !a.ref) || (!b.name && !b.ref) || (!!a.name && a.name === b.name) || (!!a.ref && a.ref === b.ref); }
+  function camAhead(c, lat, lon, d) {
+    var car = routePts && routeFromGps ? carOnRoute(lat, lon) : null, cr = camRoad(c);
+    if (car && car.off <= OFF_ROUTE_M) {
+      var best = null;
+      for (var i = car.seg; i < routePts.length - 1 && routeCum[i] - car.along <= CAM_WARN_M; i++) {
+        var o = distToSegM(c, routePts[i], routePts[i + 1]);
+        if (!best || o < best.off) best = { off: o, seg: i };
+      }
+      if (!best || best.off > 30) return null;
+      var q = projectOn(routePts, routeCum, c.lat, c.lon, best.seg, 1), m = q ? q.along - car.along : -1;
+      if (m < 0 || m > CAM_WARN_M) return null;
+      if (best.off > 15 && cr && cr.d < best.off - 5) {      // it stands at another road: only a crossing or a differently named road is silent
+        var ra = routePts[best.seg], rb = routePts[best.seg + 1], x = angDiff(bearing({ lat: ra.lat, lng: ra.lon }, { lat: rb.lat, lng: rb.lon }), cr.brg);
+        if (Math.min(x, 180 - x) > 30) return null;
+        var mine = camRoad({ lat: q.pt.lat, lon: q.pt.lon });
+        if (mine && !sameRoad(mine.w.tags, cr.w.tags)) return null;
+      }
+      return m;
+    }
+    var ang = angDiff(bearing(L.latLng(lat, lon), L.latLng(c.lat, c.lon)), heading);
+    if (ang > 45) return null;
+    if (cr && curWay) {
+      if (cr.w.id === curWay.id || (curWay.name && wayName(cr.w) === curWay.name)) return d;
+      var y = angDiff(cr.brg, heading); return Math.min(y, 180 - y) <= 30 && d * Math.sin(ang * Math.PI / 180) <= 25 ? d : null;
+    }
+    return d * Math.sin(ang * Math.PI / 180) <= 25 ? d : null;       // no road data: only straight ahead
+  }
   function checkCams(lat, lon, speedMs, kmh, acc) {
     if (!cams.length && !corrCams.length) return;
-    var me = L.latLng(lat, lon);
     var moving = speedMs != null && speedMs >= CAM_MIN_MS && !(acc > 50);   // v117: a camera was called while walking in a mall (26 Dec 09:32)
     cams.concat(corrCams).forEach(function (c) {
       var d = distM(lat, lon, c.lat, c.lon);
       if (d > CAM_CLEAR_M) { delete camWarned[c.id]; return; }
       if (!moving || d > CAM_WARN_M || camWarned[c.id]) return;
-      if (angDiff(bearing(me, L.latLng(c.lat, c.lon)), heading) > 45) return; // not ahead of me
+      var ahead = camAhead(c, lat, lon, d);
+      if (ahead == null) return;             // not on the way being driven; looked at again with the next fix
+      d = ahead;
       camWarned[c.id] = true;
       var lim = c.max != null ? c.max : (limitHeldShown ? null : currentLimit);   // v110: a held guess may be lower than the real limit
       var slow = lim != null && kmh != null && kmh > lim + 3;
@@ -5169,6 +5423,7 @@
     checkCams(c.latitude, c.longitude, c.speed, kmh, c.accuracy);
     lastAccM = c.accuracy != null ? c.accuracy : 0;   // v115
     noteDrove(c.latitude, c.longitude, kmh, c.accuracy);   // v117
+    wayFix(c.latitude, c.longitude, c.accuracy == null ? 999 : c.accuracy, kmh);   // v118
     checkRoute(c.latitude, c.longitude, c, pos.timestamp);
     trafficRefresh(c.latitude, c.longitude);
     navUpdate(c.latitude, c.longitude);
