@@ -13,6 +13,7 @@ Object.defineProperty(window,'speechSynthesis',{value:s});
 Object.defineProperty(navigator,'geolocation',{value:{watchPosition(ok){window.__ok=ok;return 1},clearWatch(){},getCurrentPosition(){}}});
 localStorage.setItem('yb-maps-tomtom-key','test');})();"""
 class Sim:
+    router=None
     def __init__(s,pw,route,steps,speedkmh=0):
         s.routeXY=route; s.steps=steps; s.reqs=0; s.next=None
         s.b=pw.chromium.launch(); s.pg=s.b.new_context(viewport={'width':390,'height':844},service_workers='block').new_page()
@@ -27,7 +28,7 @@ class Sim:
     def serve(s,r):
         u=r.request.url
         if 'calculateRoute' in u:
-            s.reqs+=1; return r.fulfill(json=s.tt())
+            s.reqs+=1; return r.fulfill(json=s.router(u,r.request.post_data_json if r.request.method=='POST' else None) if s.router else s.tt())
         if u.startswith('http://sim.test/'):
             f=u.split('/',3)[3].split('?')[0]
             p=os.path.join(OTA,f)
