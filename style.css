@@ -610,3 +610,13 @@ html, body {
 /* v113: while editing a trip (pencil) the blue turn banner, next-turn line and camera warning step aside so the boxes get all the room; panel scrolls if the screen is short (landscape + keyboard) */
 #bar.editing > .nav, #bar.editing > .nav-then, #bar.editing > .warn { display: none; }
 #bar.editing { max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; -webkit-overflow-scrolling: touch; }
+
+/* v117: last-trip card, speed over the limit, GPS lost, space before the camera distance */
+.bar .tripcard { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; height: auto; min-height: 60px; margin: 8px 0 4px; padding: 10px 16px; border-radius: 16px; background: #e8f0fe; color: #174ea6; text-align: left; }
+.bar .tripcard b { font-size: 17px; font-weight: 700; }
+.bar .tripcard small { font-size: 14px; font-weight: 500; color: #3c4043; }
+.speed.over { background: #c5221f; border-color: #c5221f; }
+.speed.over .speed-val, .speed.over .speed-unit { color: #fff; }
+#bar.driving > .nav.stale { background: #5f6368; }
+#bar.driving > .nav.stale .nav-dist { opacity: .55; }
+#bar.driving .warn #warn-sub { margin-left: 6px; }

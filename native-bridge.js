@@ -119,9 +119,9 @@
   // ---------- v18: smaller turn and camera banners when the phone is sideways (they covered the road ahead) ----------
   var COMPACT_CSS = '@media (orientation: landscape) and (max-height: 560px) {' +
     '#bar.driving > .nav { padding: 3px 9px; gap: 7px; border-radius: 8px; }' +
-    '.nav-icon { font-size: 19px; width: 22px; }' +
-    '.nav-dist { font-size: 15px; }' +
-    '.nav-text { font-size: 12px; }' +
+    '.nav-icon { font-size: 28px; width: 32px; }' +
+    '.nav-dist { font-size: 22px; }' +
+    '.nav-text { font-size: 15px; }' +
     '#bar.driving > .nav-then:not(.hidden) { font-size: 12px; padding: 3px 10px 2px; margin-top: -2px; }' +
     '.warn { top: calc(env(safe-area-inset-top, 0px) + 6px); left: auto; right: calc(env(safe-area-inset-right, 0px) + 84px); max-width: 300px; display: block; padding: 4px 10px; border-width: 2px; border-radius: 10px; box-shadow: 0 3px 12px rgba(0,0,0,0.4); }' +
     '.warn-icon { display: inline-block; font-size: 17px; vertical-align: middle; margin-right: 6px; }' +
