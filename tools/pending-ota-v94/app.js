@@ -1068,7 +1068,7 @@
     var hh = ('0' + eta.getHours()).slice(-2) + ':' + ('0' + eta.getMinutes()).slice(-2);
     var m = rt.distance * tripFrac, delay = (rt.delay || 0) * tripFrac;
     var km = m >= 1000 ? (m / 1000).toFixed(1) + ' km' : Math.round(m) + ' m';
-    var late = [delay >= 60 ? '+' + Math.round(delay / 60) + ' min traffic' : '', n ? '📍' + n : ''].filter(Boolean).join(' ');
+    var late = [delay >= 60 ? '+' + Math.round(delay / 60) + ' min traffic' : '', n ? '📍' + n + ' · ' + viaList()[0].input.value.split(',')[0].trim().slice(0, 14) : ''].filter(Boolean).join(' ');   // v117: the next pickup by name
     document.getElementById('trip-eta').textContent = hh;
     document.getElementById('trip-rest').textContent = fmtDur(dur) + ' · ' + km;
     document.getElementById('trip-late').textContent = late;
@@ -1081,6 +1081,7 @@
   function markStopDone(s) {
     if (!s || s.done) return;
     s.done = true;
+    if (steps) saveTrip(true);
     drawStopMarkers();
     setTripText();
     var nm = s.input.value.trim();
@@ -1847,7 +1848,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v116', YB_WEB_SEQ = 83;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v117', YB_WEB_SEQ = 84;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -2850,6 +2851,7 @@
   function showNearbyChips() {
     if (toEl.value.trim() || routePts) return;
     resultsEl.innerHTML = '';
+    var tc = stops.length ? null : tripCard(); if (tc) resultsEl.appendChild(tc);   // v117
 
     var places = getPlaces();
     // v26: saved places are a swipeable row of cards right under the search field (Google Maps style)
@@ -3080,6 +3082,7 @@
     var toName = String(pr.to || '').trim();
     if (!want.length || !toName) { flash('That trip link is incomplete', true, 4000); return; }
     if (steps) { flash('Finish or exit the current trip first', true, 4000); return; }
+    cancelRouting();   // v117: a route still being asked for is the old one
     var places = getPlaces();
     function find(n) {            // exact name first; else the ONE saved place whose name starts with that word ("Astron" finds "Astron Energy, Garth avenue 2")
       var k = n.toLowerCase(), i, hit = null, cnt = 0;
@@ -3106,20 +3109,102 @@
     if (want.length > MAX_STOPS) missing.push('(only ' + MAX_STOPS + ' stops fit)');
     if (missing.length) { flash('Save these places first (⭐): ' + missing.join(', '), true, 9000); return; }
     flash((pr.kind === 'evening' ? 'Evening' : pr.kind === 'morning' ? 'Morning' : 'Trip') + ' run: ' + want.length + ' stops', false, 4000);
-    (function tryGo(n) {          // cold start: wait up to 30 s for the first GPS fix, then preview the route
-      if (tok !== tripTok || steps) return;
-      if (curFix() || (typeof roughStart === 'function' && roughStart())) { go(); return; }   // v76: a fresh rough (Wi-Fi/cell) fix is enough for the preview, like Go
-      if (n <= 0) { flash('Stops filled. Tap Go when GPS is ready', false, 8000); return; }
-      setStatus('Waiting for GPS…');
-      setTimeout(function () { tryGo(n - 1); }, 1000);
-    })(30);
+    goWhenGps(tok, 30);
   }
   var tripTok = 0;
+  function goWhenGps(tok, n) {          // cold start: wait for the first GPS fix (n seconds), then preview the route
+    if (tok !== tripTok || steps || routing || !toPt) return;
+    if (curFix() || (typeof roughStart === 'function' && roughStart())) { go(); return; }   // v76: a fresh rough (Wi-Fi/cell) fix is enough for the preview, like Go
+    if (n <= 0) { flash('No GPS yet. Tap Go when it is ready', false, 8000); return; }
+    setStatus('Waiting for GPS…');
+    setTimeout(function () { goWhenGps(tok, n - 1); }, 1000);
+  }
+
+  // ---------- v117: the trip is kept on this phone ----------
+  // 'yb-maps-trip': the trip being driven, so a restart of the app (Android closed it) carries on by itself.
+  // 'yb-maps-trips': the last few different trips driven, for the one-tap "same trip as usual" card. Names and places only, this phone only.
+  var TRIP_KEY = 'yb-maps-trip', TRIPS_KEY = 'yb-maps-trips', RESUME_MS = 180000, tripNoted = false, tripSaveAt = 0;
+  function readJson(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
+  function writeJson(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  function tripNow() {
+    return { at: Date.now(), to: { n: toEl.value, lat: toPt.lat, lon: toPt.lng },
+      stops: stops.filter(function (x) { return x.pt; }).map(function (x) { return { n: x.input.value, lat: x.pt.lat, lon: x.pt.lng, done: !!x.done }; }) };
+  }
+  function saveTrip(on) {
+    tripSaveAt = Date.now();
+    if (!on) { var o = readJson(TRIP_KEY); if (o && o.on) { o.on = false; writeJson(TRIP_KEY, o); } return; }
+    if (!toPt || !routeFromGps) return;
+    var t = tripNow(); t.on = true; writeJson(TRIP_KEY, t);
+  }
+  function tripSig(t) { return t.stops.concat([t.to]).map(function (p) { return Number(p.lat).toFixed(3) + ',' + Number(p.lon).toFixed(3); }).join('|'); }
+  function noteTrip() {                  // really driving this trip: remember it, newest first, 8 different ones
+    if (Date.now() - tripSaveAt > 60000) saveTrip(true);
+    if (tripNoted || !toPt) return;
+    tripNoted = true;
+    var t = tripNow(), sig = tripSig(t), l = readJson(TRIPS_KEY);
+    l = (Array.isArray(l) ? l : []).filter(function (x) { return okTrip(x) && tripSig(x) !== sig; });
+    l.unshift(t); writeJson(TRIPS_KEY, l.slice(0, 8));
+  }
+  function okTrip(t) { var p = function (x) { return x && isFinite(x.lat) && isFinite(x.lon) && x.lat != null && x.lon != null; }; return !!t && p(t.to) && Array.isArray(t.stops) && t.stops.every(p); }
+  function fillTrip(t, keepDone) {
+    resetStops();
+    t.stops.slice(0, MAX_STOPS).forEach(function (x) {
+      addStop();
+      var st = stops[stops.length - 1];
+      st.input.value = x.n; st.pt = L.latLng(Number(x.lat), Number(x.lon)); st.done = !!(keepDone && x.done);
+      st.input.blur();
+    });
+    resultsEl.innerHTML = '';
+    fromPt = null; fromEl.value = MY_LOC;
+    toPt = L.latLng(Number(t.to.lat), Number(t.to.lon)); toEl.value = t.to.n;
+    drawStopMarkers(); renumberStops();
+    goWhenGps(++tripTok, 60);
+  }
+  // the last trip driven at about this time of day (within 3 hours), weekdays and weekends apart
+  function usualTrip() {
+    var l = readJson(TRIPS_KEY), now = new Date();
+    if (!Array.isArray(l)) return null;
+    function we(d) { return d.getDay() === 0 || d.getDay() === 6; }
+    return l.filter(function (t) {
+      if (!okTrip(t)) return false;
+      var d = new Date(t.at), h = Math.abs(d.getHours() + d.getMinutes() / 60 - now.getHours() - now.getMinutes() / 60);
+      if (Math.min(h, 24 - h) > 3 || we(d) !== we(now)) return false;
+      return !lastLatLng || distM(lastLatLng.lat, lastLatLng.lng, t.to.lat, t.to.lon) > 300;   // already there
+    })[0] || null;
+  }
+  function tripCard() {                  // null when there is nothing to offer
+    var t = usualTrip();
+    if (!t) return null;
+    var short = function (n) { return String(n || '').split(',')[0].trim(); };
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'tripcard';
+    var a = document.createElement('b'), c = document.createElement('small');
+    a.textContent = 'Same trip again: ' + short(t.to.n);
+    c.textContent = t.stops.length ? 'Pick up ' + t.stops.map(function (x) { return short(x.n); }).join(', ') : 'No stops';
+    b.appendChild(a); b.appendChild(c);
+    b.addEventListener('click', function () { unlockSpeech(); fillTrip(t, false); });
+    return b;
+  }
+  function idleCard() {
+    if (steps || routePts || routing || toEl.value.trim() || stops.length || resultsEl.childNodes.length) return;
+    var c = tripCard(); if (c) resultsEl.appendChild(c);
+  }
+  setTimeout(function () {
+    var t = readJson(TRIP_KEY);
+    if (t && t.on && Date.now() - t.at < RESUME_MS && okTrip(t) && !steps && !routing && !toPt && !toEl.value.trim() && !stops.length) {
+      dlog('trip carried on after a restart, ' + Math.round((Date.now() - t.at) / 1000) + ' s later');
+      fillTrip(t, true);
+      flash('Carrying on with your trip', false, 5000);
+      return;
+    }
+    idleCard();
+  }, 1500);
   // v90: ybmaps://trip?dest=Canal+Walk (or <page>?dest=...): fills To with that text and searches it; you pick the result, the route is
   // only previewed, Start stays yours. Nothing is saved and no money data is in the link.
   function destLink(text) {
     if (!text) { flash('That link has no place', true, 4000); return; }
     if (steps) { flash('Finish or exit the current trip first', true, 4000); return; }
+    cancelRouting();
     resetStops();
     fromPt = null; fromEl.value = MY_LOC;
     toPt = null; toEl.value = text;
@@ -3159,7 +3244,7 @@
     if (!toText) { toEl.focus(); flash('Choose a destination first: type a place, or pick a saved one.', false, 4000); return; }
     if (!toPt) { var gtxt = toText; search(toText, pickTo); if (!googleLink(gtxt) && !splitAreaQuery(gtxt)) goAutoText = gtxt; return; }
     var start = fromPt || curFix() || roughStart();
-    if (!start) { setStatus('Waiting for GPS…'); return; }
+    if (!start) { goWhenGps(++tripTok, 60); return; }   // v117: Go before the first fix starts by itself when GPS arrives
     routeFromGps = !fromPt;
     drawRoute(start, toPt, false);
   }
@@ -3392,6 +3477,18 @@
       default: return '↑';
     }
   }
+  // v117 (26 Dec log, N1 to Century City: "Take exit 10 onto the N1" while leaving the N1): at an exit TomTom's road number can still be
+  // the freeway being left. Such an exit, and the forks on its ramp, say the street (or the signboard) instead of that number.
+  function markLeaving(list) {
+    var cur = '', left = '';
+    list.forEach(function (s) {
+      var round = s.type === 'roundabout' || s.type === 'rotary';
+      if (s.exitNo && !round && s.road && s.road === cur) { s.leaves = true; left = s.road; }
+      else if (left && s.type === 'fork' && s.road === left) s.leaves = true;
+      else if (s.type !== 'stop') left = '';
+      if (s.road) cur = s.road;
+    });
+  }
   // "turn left onto Main Road"
   function stepPhrase(st) {
     var onto = st.name ? ' onto ' + st.name : '';
@@ -3402,9 +3499,10 @@
       return 'Take the ' + (st.exit ? ordinal(st.exit) + ' exit' : 'exit') + ' at the roundabout' + onto;
     }
     // v79h: a freeway exit says its number, a fork on a numbered road says the road ("Take exit 11 onto the M17", "Keep left onto the M17")
-    var tgt = st.road ? 'the ' + st.road : st.name;
-    if (st.exitNo && st.type !== 'roundabout' && st.type !== 'rotary') return 'Take exit ' + st.exitNo + (tgt ? ' onto ' + tgt : '');
-    if (st.type === 'fork') return 'Keep ' + (w || 'straight') + (tgt ? ' onto ' + tgt : '');
+    var tgt = st.road ? ' onto the ' + st.road : st.name ? ' onto ' + st.name : '';
+    if (st.leaves) tgt = st.name && st.name !== st.road ? ' onto ' + st.name : st.sign && st.sign !== st.road ? ' towards ' + st.sign : '';   // v117
+    if (st.exitNo && st.type !== 'roundabout' && st.type !== 'rotary') return 'Take exit ' + st.exitNo + tgt;
+    if (st.type === 'fork') return 'Keep ' + (w || 'straight') + tgt;
     if (st.modifier === 'uturn') return 'Make a U-turn';
     if (st.type === 'continue' || st.type === 'new name' || !w || st.modifier === 'straight') {
       return 'Continue straight' + onto;
@@ -3456,6 +3554,7 @@
           modifier: s.maneuver.modifier,
           exit: s.maneuver.exit,
           exitNo: s.maneuver.exitNo || '',
+          sign: s.maneuver.sign || '',
           road: s.road || '',
           name: s.name || '',
           lat: s.maneuver.location[1],
@@ -3465,6 +3564,7 @@
     });
     // stops: a leg end is a stop, not the destination; later legs need no "depart"
     list = list.filter(function (s, i) { return !(i > 0 && s.type === 'depart'); });
+    markLeaving(list);
     var vi = 0;
     list.forEach(function (s, i) {
       if (s.type === 'arrive' && i < list.length - 1) {
@@ -3485,6 +3585,7 @@
   function navReset(arrived) {
     steps = null;
     drawNames(true);
+    gpsGone = false; navEl.classList.remove('stale');
     navEl.classList.add('hidden'); document.getElementById('nav-then').classList.add('hidden');
     if (arrived) {          // on arrival the message playing is left to finish; waiting route news is now old
       sayQueue = sayQueue.filter(function (m) { return m.kind !== 'route' && m.kind !== 'start'; });
@@ -3504,8 +3605,62 @@
     thenEl.textContent = nx && nx.type !== 'stop' ? 'Then ' + turnIcon(nx) : '';
     thenEl.classList.toggle('hidden', !thenEl.textContent);
   }
+  // v117: metres to a step along the road, not as the crow flies ("In 250 metres" was said with 392 m to drive, 26 Dec 07:19).
+  // Falls back to the straight line when the car is off the route line or the two do not fit together (a route that loops).
+  function roadLeft(st, lat, lon, d) {
+    var a = stepAlong(st), car = a == null ? null : carOnRoute(lat, lon);
+    if (!car || car.off > 40) return d;
+    var m = a - car.along;
+    return m >= d * 0.9 - 30 && m <= d * 4 + 300 ? Math.max(m, 0) : d;
+  }
+  // v117: a fix this rough (basement parking) cannot tell which turn the car is at: no turn is passed or called on it
+  var WEAK_ACC_M = 75, wasWeak = false;
+  // the route runs the way the car is heading there (false on the opposite carriageway of a divided road)
+  function runsAlong(seg) {
+    var a = routePts && routePts[seg], b = routePts && routePts[seg + 1];
+    return !!(a && b) && lastKmh != null && lastKmh >= 10 && angDiff(bearing({ lat: a.lat, lng: a.lon }, { lat: b.lat, lng: b.lon }), heading) <= 60;
+  }
+  // v117: GPS weak or gone (tunnel, high buildings, garage): the turn call still comes, timed from the last good fix, and the driver is
+  // told once. Before: total silence and a frozen banner.
+  var good = null, gpsGone = false, gpsGoneAt = 0, GONE_MS = 10000, BLIND_MS = 15000, blindSaid = -1, goneSaid = false;   // good = {t, v, idx, gen, d}: the last good fix on this route
+  function navBlind() {
+    if (!steps || !routePts || !good || good.gen !== routeGen) return;
+    var dt = Date.now() - good.t, st = steps[stepIdx];
+    if (dt < 2500 || good.v < 4 || dt > 60000) return;                     // was not driving: parked, or walking away from the car
+    if (stepIdx === good.idx && st && st.type !== 'arrive' && !said.near && dt < BLIND_MS && !muted &&
+        good.d - good.v * dt / 1000 < Math.max(100, Math.min(170, good.v * 5))) {
+      said.near = said.far = said.mid = said.long = true; blindSaid = stepIdx;
+      dlog('turn called from the last good fix, ' + Math.round(dt / 1000) + ' s old');
+      sayStep(st, 'near', stepPhrase(st) + ' now');
+    }
+    if (dt > GONE_MS && !gpsGone && toPt && lastGoodLL && distM(lastGoodLL.lat, lastGoodLL.lon, toPt.lat, toPt.lng) > 300) {   // not in the garage at the end of the trip
+      gpsGone = true; gpsGoneAt = Date.now();
+      navEl.classList.add('stale');
+      goneSaid = !muted;
+      speak('GPS signal lost', 'info');
+    }
+  }
+  var lastGoodLL = null;
+  function navSeen(lat, lon, acc) {      // called for every real fix, after navUpdate
+    if (acc > WEAK_ACC_M) { if (lastKmh != null && lastKmh < 10) good = null; return; }   // standing (robot, queue): nothing to work out from the last speed
+    lastGoodLL = { lat: lat, lon: lon };
+    if (gpsGone) {
+      gpsGone = false; navEl.classList.remove('stale');
+      if (steps && goneSaid && Date.now() - gpsGoneAt > 10000) speak('GPS is back', 'info', 8000);
+    }
+    var st = steps && steps[stepIdx];
+    good = st ? { t: Date.now(), v: (lastKmh || 0) / 3.6, idx: stepIdx, gen: routeGen, d: roadLeft(st, lat, lon, distM(lat, lon, st.lat, st.lon)) } : null;
+    if (blindSaid >= 0) { if (good && stepIdx === blindSaid && good.d > 150) said = {}; blindSaid = -1; }   // the car had stood still: the real calls must still come
+  }
+  setInterval(navBlind, 1000);
   function navUpdate(lat, lon) {
     if (!steps || stepIdx >= steps.length) return;
+    if (lastAccM > WEAK_ACC_M) { wasWeak = true; navRender(roadLeft(steps[stepIdx], lat, lon, distM(lat, lon, steps[stepIdx].lat, steps[stepIdx].lon))); return; }
+    if (good && Date.now() - good.t > 5000) wasWeak = true;   // no good fix for a while (tunnel): turns may have gone by
+    if (wasWeak) {   // back to a good fix: catch up on turns driven meanwhile, once the car is really back at the line
+      var wc = carOnRoute(lat, lon);
+      if (wc && wc.off <= 60 && runsAlong(wc.seg)) { wasWeak = false; skipTurnsBehind(lat, lon); }
+    }
     var st = steps[stepIdx];
     var d = distM(lat, lon, st.lat, st.lon);
     var isLast = st.type === 'arrive';
@@ -3517,6 +3672,14 @@
         reached = d < 40 || (st._min < 150 && d > st._min + 80) || !!(st.ref && st.ref.done);   // v76: already counted reached (markStopDone)
       } else {
         reached = d < 25;
+        // v117: driven past it more than 25 m to the side (a wide interchange): was close ahead, now behind on the route line
+        // Two fixes in a row, getting further away and running along the route there: never the other carriageway, never a U-turn (Odin's fresh critic).
+        var al = stepAlong(st), car = !reached && st.modifier !== 'uturn' && al != null ? carOnRoute(lat, lon) : null;
+        if (car && car.off <= 20 && runsAlong(car.seg)) {
+          if (al - car.along >= 0) { st._near = al - car.along < 150; st._beh = 0; }
+          else if (st._near && car.along - al > 20 && car.along - al < 300 && st._ld != null && d > st._ld) reached = (st._beh = (st._beh || 0) + 1) >= 2;
+        } else st._beh = 0;
+        st._ld = d;
       }
     }
     if (reached) {
@@ -3528,40 +3691,53 @@
       d = distM(lat, lon, st.lat, st.lon);
       isLast = st.type === 'arrive';
     }
+    var line = d;
+    d = roadLeft(st, lat, lon, d);
     navRender(d);
     if (isLast) {
-      if (d < 120 && !said.far && !muted) { said.far = true; sayStep(st, 'ahead', 'Your destination is ahead'); }
+      if (line < 120 && !said.far && !muted) { said.far = true; sayStep(st, 'ahead', 'Your destination is ahead'); }
       return;
     }
-    var phrase = stepPhrase(st);
+    var phrase = stepPhrase(st), early = phrase;
+    // v117: a second turn within 150 m is said in the early call ("In 200 metres, turn left onto Main Road, then turn right"), so there is time to pick the lane
+    var nx = steps[stepIdx + 1], g0 = stepAlong(st), g1 = nx ? stepAlong(nx) : null;
+    if (st.type !== 'stop' && nx && nx.type !== 'arrive' && nx.type !== 'stop' && g0 != null && g1 != null && g1 > g0 && g1 - g0 <= 150) {
+      var bare = stepPhrase({ type: nx.type, modifier: nx.modifier, exit: nx.exit });
+      early += ', then ' + bare.charAt(0).toLowerCase() + bare.slice(1);
+    }
     if (muted) return;
     // v79j: calls at about 1 km (freeway speed), 350 m, 200 m and "now", each once; a call is skipped when the one before it was
     // too close in distance to be worth saying again ("In 350 metres" then "In 200 metres" is fine, "In 260" then "In 200" is not)
-    if (d < 100 && !said.near) {
+    // v117 (24 Dec, five freeway turns: "In 350 metres, take ex-" cut by "In 200 metres" 5 to 7 s later): the first call and "now" come
+    // earlier at speed (18 s and 5 s before the turn), and the middle call only when there is time to finish both calls around it
+    var v = (lastKmh || 0) / 3.6, nearAt = Math.max(100, Math.min(170, v * 5)), farAt = Math.max(350, Math.min(650, v * 18));
+    if (d < nearAt && !said.near) {
       said.near = said.far = said.mid = said.long = true;
       sayStep(st, 'near', phrase + ' now');
-    } else if (d < 230 && d >= 100 && !said.mid) {
+    } else if (d < 230 && d >= nearAt && !said.mid) {
       said.mid = said.far = said.long = true;
       // v100: under 150 m with no call yet (a turn right after the last one) "In 120 metres" was cut off by "now" 2 s later
-      if (d >= 150 && !(said.lastD && said.lastD < 300)) sayStep(st, 'far', phrase);
+      if (d >= 150 && !(said.lastD && said.lastD < 300) && (d - nearAt) / Math.max(v, 1) >= (said.at ? 6 : 4) && !(said.at && Date.now() - said.at < 8000)) sayStep(st, 'far', early);
       said.lastD = d;
-    } else if (d < 350 && d >= 230 && !said.far) {
+    } else if (d < farAt && d >= 230 && !said.far) {
       said.far = said.long = true;
       said.lastD = d;
-      sayStep(st, 'far', phrase);
+      sayStep(st, 'far', early);
     } else if (d < 1100 && d >= 750 && !said.long && (lastKmh || 0) >= 80) {
       said.long = true;
       said.lastD = d;
-      sayStep(st, 'far', phrase);
+      sayStep(st, 'far', early);
     }
   }
   // A turn message may have to wait, so it is checked (and its distance worked out) when spoken
   function sayStep(st, when, phrase) {
+    var mine = said;
     speak(function () {
       if (!steps || steps[stepIdx] !== st) return null;      // already past it, or the route changed
       if (st.type === 'stop' && st.ref && st.ref.done) return null;   // v72: the stop was already counted reached (within 50 m): no "Stop at X now" after "Stop reached"
       if (when !== 'far') return phrase;
-      var d = distM(lastLatLng.lat, lastLatLng.lng, st.lat, st.lon);
+      var d = roadLeft(st, lastLatLng.lat, lastLatLng.lng, distM(lastLatLng.lat, lastLatLng.lng, st.lat, st.lon));
+      if (d >= 100) mine.at = Date.now();
       if (d < 100) return null;                              // too close now: the "now" message covers it
       return 'In ' + spokenDist(d) + ', ' + phrase.charAt(0).toLowerCase() + phrase.slice(1);
     }, when === 'near' ? 'now' : when === 'ahead' ? 'dest' : 'turn');   // 'dest' waits: it never cuts a turn
@@ -3584,7 +3760,7 @@
     gpsRestArm();     // v86
     tripEl.classList.add('hidden');
     if (!keepResults) resultsEl.innerHTML = '';
-    if (!keepTraffic) { editingTrip = false; syncBarMode(); updateTrafficUi(); applyRotation(); }
+    if (!keepTraffic) { saveTrip(false); editingTrip = false; syncBarMode(); updateTrafficUi(); applyRotation(); }
   }
 
   var routeCtl = null;
@@ -3631,7 +3807,7 @@
     if (!p || t === 'DIRECTION_INFO') return null;
     var ang = i.turnAngleInDecimalDegrees || 0;
     var side = ang < -10 ? 'left' : ang > 10 ? 'right' : 'straight';
-    var o = { type: 'turn', modifier: 'straight', exit: i.roundaboutExitNumber, exitNo: i.exitNumber ? String(i.exitNumber).trim() : '', location: [p.longitude, p.latitude] };
+    var o = { type: 'turn', modifier: 'straight', exit: i.roundaboutExitNumber, exitNo: i.exitNumber ? String(i.exitNumber).trim() : '', sign: i.signpostText ? String(i.signpostText).split(/[\/,;]/)[0].trim() : '', location: [p.longitude, p.latitude] };
     switch (m) {
       case 'DEPART': o.type = 'depart'; break;
       case 'ARRIVE': case 'ARRIVE_LEFT': case 'ARRIVE_RIGHT': o.type = 'arrive'; break;
@@ -3669,7 +3845,7 @@
       ybd('traffic: ' + n + ' stretches (unknown ' + mc[0] + ', minor ' + mc[1] + ', moderate ' + mc[2] + ', major ' + mc[3] + ', closed ' + mc[4] + '), drawn ' + drawn +
         ', delay ' + (sm.trafficDelayInSeconds || 0) + ' s, time ' + dash(sm.travelTimeInSeconds) + ' s, no traffic ' + dash(sm.noTrafficTravelTimeInSeconds) +
         ' s, history ' + dash(sm.historicTrafficTravelTimeInSeconds) + ' s, live ' + dash(sm.liveTrafficIncidentsTravelTimeInSeconds) + ' s, ' + dash(sm.lengthInMeters) + ' m' +
-        (n === 0 ? ' (0 stretches is normal: live time matches the usual time for this hour; only unusual jams are drawn)' : ''));   // v111
+        (n === 0 ? ' (normal)' : ''));   // v111
     } catch (e) {}
   }
   function fromTomTom(r) {
@@ -3885,6 +4061,7 @@
     routeViaS = viaS || [];
     if (mode === 'new') {
       leftDest = false; routeStartPt = lastLatLng || a; editingTrip = false;
+      lastDroveLL = null; tripNoted = false;   // v117: only driving on this trip counts for parkTick and the last-trip card
       routeInputs = { toText: toEl.value, fromText: fromEl.value, fromPt: fromPt };
       lastSwitchAt = 0;
       checkFails = 0; checkWaitUntil = 0;
@@ -3901,6 +4078,7 @@
     routeIdx = 0;
     renderRoutes();
     applyRoute(mode !== 'new');
+    saveTrip(true);   // v117
     try { var r0 = routes[0] || {}; dlog('route set (' + mode + '): ' + (r0.distance ? (r0.distance / 1000).toFixed(1) + ' km, ' : '') + (r0.duration ? Math.round(r0.duration / 60) + ' min, ' : '') + (steps ? steps.length - 1 : 0) + ' steps, first ' + stepWords(steps && steps[1]) + ', ' + routes.length + ' route' + (routes.length === 1 ? '' : 's') + ' offered, car GPS +-' + Math.round(routeAskedAcc || 0) + ' m, ' + (lastKmh != null ? Math.round(lastKmh) : '?') + ' km/h'); } catch (e) {}   // v116
     if (mode !== 'new' && lastLatLng) {    // the car has moved on while we asked: skip turns already behind it
       updateProgress(lastLatLng.lat, lastLatLng.lng);
@@ -3928,6 +4106,8 @@
     }
   }
 
+  var failSaid = false;
+  window.addEventListener('online', function () { if (failSaid) rerouteHoldUntil = 0; });   // v117: signal is back: ask again at once
   function drawRoute(a, b, isReroute) {
     if (routing) {
       if (isReroute) return;          // let the running request finish
@@ -3948,6 +4128,7 @@
     fetchRoutes(a, b, ctl.signal, via, isReroute, hdg)
       .then(function (routes) {
         if (ctl.signal.aborted) { ybd('route answer dropped (cancelled)'); return; }
+        failSaid = false;
         ybd('route answer in, applying');
         showRoutes(routes, a, b, isReroute ? 'reroute' : 'new', 0, viaS);
         ybd('route applied');
@@ -3958,7 +4139,10 @@
       .catch(function (err) {
         if (ctl.signal.aborted) return;
         try { ybd('route error ' + String(err && err.stack).split('\n').slice(0, 4).join(' | ')); } catch (e) { }
-        if (isReroute) rerouteHoldUntil = Date.now() + REROUTE_FAIL_MS;
+        if (isReroute) {
+          rerouteHoldUntil = Date.now() + REROUTE_FAIL_MS;
+          if (!failSaid) { failSaid = true; speak('I can\'t get a new route yet', 'info', 8000); }   // v117: was only on the screen
+        }
         flash((isReroute ? 'Reroute failed: ' : 'No route: ') + ((err && err.message) || 'unknown'), true, 7000);
       })
       .then(function () { if (routeCtl === ctl) { routing = false; routeCtl = null; } });
@@ -4199,6 +4383,7 @@
       navRender(null);
       if (lastLatLng) navUpdate(lastLatLng.lat, lastLatLng.lng);
     }
+    saveTrip(true);   // v117: ✕ had marked the kept trip as ended
     // no reroute here: the chosen route stays; if the car has left it, the normal off-route check reroutes
     applyRotation();
   });
@@ -4500,6 +4685,7 @@
     return (car ? (car.along / 1000).toFixed(1) + ' of ' + (total / 1000).toFixed(1) + ' km' : 'off the line') + ', ' + (off < OFF_ROUTE_M ? 'under ' + OFF_ROUTE_M : Math.round(off)) + ' m off' + (car ? ' (' + Math.round(car.off) + ' to the line)' : '') +
       ', next ' + stepWords(nxs) + (na != null && car ? ' in ' + Math.round(na - car.along) + ' m' : '') + ', prev ' + stepWords(pvs) + (pa != null && car ? ' ' + Math.round(car.along - pa) + ' m ago' : '') + ', step ' + stepIdx + ' of ' + (steps ? steps.length - 1 : 0);
   }
+  var weakLogAt = 0;
   function checkRoute(lat, lon, coords, stamp) {
     if (!routePts || !toPt) return;
     // reached the next stop?
@@ -4557,6 +4743,10 @@
       if (!offSince) offSince = now;
       else far = now - offSince > OFF_ROUTE_MS;
     } else { offSince = 0; if (!joinedRoute && routeAskedAt) dlog('joined the route, ' + Math.round(distM(lat, lon, routeAskedAt.lat, routeAskedAt.lon)) + ' m from where it was asked (asked at GPS +-' + Math.round(routeAskedAcc || 0) + ' m)'); joinedRoute = true; }   // v116
+    if (far && coords && coords.accuracy > 50 && min <= coords.accuracy) {   // v117 (26 Dec, Century City parking: "62 m off" at GPS +-108 m, rerouted twice): inside the GPS error the car may well be on the route
+      far = false;
+      if (now - weakLogAt > 60000) { weakLogAt = now; dlog('reroute held back: ' + Math.round(min) + ' m off but GPS only good to ' + Math.round(coords.accuracy) + ' m'); }
+    }
     if (far && !joinedRoute && routeAskedAt && distM(lat, lon, routeAskedAt.lat, routeAskedAt.lon) < NOJOIN_M + Math.min(150, routeAskedAcc)) { far = false; offSince = offSince || now; }   // v88
     if (far && nx && nx.pt && lastKmh != null && lastKmh < 30 && min < 90 && distM(lat, lon, nx.pt.lat, nx.pt.lng) < STOP_FARHOLD_M) {   // v112 (Odin: not when clearly driving away, over 90 m off the route)
       if (!nx.farHoldSince) nx.farHoldSince = now;
@@ -4584,6 +4774,30 @@
       drawRoute(L.latLng(lat, lon), toPt, true);
     }
   }
+
+  // v117 (26 Dec 09:21, Century City): GPS died in the parking garage, "arrived" (within 30 m) never came, and the trip stayed on for
+  // hours: GPS service running, turns still waiting. Parked within PARK_M of the destination with no stops left and not
+  // driving for PARK_MS now ends the trip.
+  var PARK_M = 250, PARK_MS = 240000, PARK_MOVE_M = 40, PARK_LEFT_M = 400, lastDroveLL = null, parkLL = null, parkT = 0;
+  function noteDrove(lat, lon, kmh, acc) {
+    if (acc > 50) return;
+    if (kmh != null && kmh >= 10) { lastDroveLL = { lat: lat, lon: lon }; if (steps && routeFromGps) noteTrip(); }
+    // the place the car has stood: any 40 m of movement (a slow queue too) starts the wait again
+    if (!parkLL || distM(parkLL.lat, parkLL.lon, lat, lon) > PARK_MOVE_M) { parkLL = { lat: lat, lon: lon }; parkT = Date.now(); }
+  }
+  function parkTick() {
+    if (!steps || !routePts || !toPt || !routeFromGps || routing || !lastDroveLL || !parkLL || !leftDest || viaList().length) return;
+    if (Date.now() - parkT < PARK_MS) return;
+    var d = distM(parkLL.lat, parkLL.lon, toPt.lat, toPt.lng), car = carOnRoute(parkLL.lat, parkLL.lon);
+    if (d > PARK_M || !car || routeCum[routeCum.length - 1] - car.along > PARK_LEFT_M) return;   // passing near it on the way somewhere: not there yet
+    dlog('trip ended: parked ' + Math.round(d) + ' m from the destination, standing for ' + Math.round((Date.now() - parkT) / 60000) + ' min');
+    var pt = toPt, nm = toEl.value;
+    cancelRouting(); clearRoute(true); resetStops();
+    flash('Trip ended: parked near your destination', false, 8000);
+    offerSaveArrived(pt, nm);
+    speak('Trip ended');
+  }
+  setInterval(parkTick, 15000);
 
   // ---------- Speed cameras (from OpenStreetMap) ----------
   var CAM_KEY = 'yb-maps-cams';
@@ -4674,10 +4888,11 @@
     words.group = [{ c: c, lim: lim }];
     speak(words, 'cam');
   }
-  function checkCams(lat, lon, speedMs, kmh) {
+  var CAM_MIN_MS = 5;   // 18 km/h
+  function checkCams(lat, lon, speedMs, kmh, acc) {
     if (!cams.length && !corrCams.length) return;
     var me = L.latLng(lat, lon);
-    var moving = speedMs != null && speedMs >= 3;
+    var moving = speedMs != null && speedMs >= CAM_MIN_MS && !(acc > 50);   // v117: a camera was called while walking in a mall (26 Dec 09:32)
     cams.concat(corrCams).forEach(function (c) {
       var d = distM(lat, lon, c.lat, c.lon);
       if (d > CAM_CLEAR_M) { delete camWarned[c.id]; return; }
@@ -4868,11 +5083,13 @@
   var roughLL = null, roughLLAt = 0, roughAcc = 9999;
   function roughStart() { return (!curFix() && roughLL && Date.now() - roughLLAt < 120000 && roughAcc <= 150) ? roughLL : null; }   // v21h: route can start from a fresh rough fix
   function biasLL() { return lastLatLng || (Date.now() - roughLLAt < 600000 ? roughLL : null); }   // search bias only
+  var roughLogAt = 0, roughN = 0;
   function roughPosition(pos) {   // Android app (v19)
     var c = pos.coords, rl = L.latLng(c.latitude, c.longitude);
-    ybd('rough position acc=' + Math.round(c.accuracy || 0));
+    roughN++;   // v117: one line a minute, not one every 6 s: it pushed real drives out of the log
+    if (Date.now() - roughLogAt > 60000) { ybd('rough position acc=' + Math.round(c.accuracy || 0) + (roughN > 1 ? ' (' + roughN + ' since the last line)' : '')); roughLogAt = Date.now(); roughN = 0; }
     roughLL = rl; roughLLAt = Date.now(); roughAcc = c.accuracy || 9999;
-    lastKmh = null; trustedFix = null; fastReset();
+    lastKmh = null; trustedFix = null; fastReset(); speedColour();
     speedEl.textContent = '--';
     curWay = null; limitPend = undefined; limitPendN = 0; limitGuess = false;
     showStreet(null); showLimit(null); closeLimitPanel();
@@ -4949,22 +5166,30 @@
     if (gpsStatus) { gpsStatus = false; setStatus(''); }
     lookupLimit(latlng.lat, latlng.lng, moving);   // v107: the held position while stopped, so the road-name pill stops swapping
     fetchCams(c.latitude, c.longitude);
-    checkCams(c.latitude, c.longitude, c.speed, kmh);
+    checkCams(c.latitude, c.longitude, c.speed, kmh, c.accuracy);
     lastAccM = c.accuracy != null ? c.accuracy : 0;   // v115
+    noteDrove(c.latitude, c.longitude, kmh, c.accuracy);   // v117
     checkRoute(c.latitude, c.longitude, c, pos.timestamp);
     trafficRefresh(c.latitude, c.longitude);
     navUpdate(c.latitude, c.longitude);
+    navSeen(c.latitude, c.longitude, c.accuracy || 0);   // v117
+    speedColour();
     dropTick(c.latitude, c.longitude);
     if (routePts && routePts.length && lastKmh != null && lastKmh >= 5) dismissPlace();
     drawNames();
     placeWarn();
   }
 
+  // v117: the speed turns red over the limit. Never on a guessed limit.
+  function speedColour() {
+    var over = lastKmh != null && currentLimit != null && !limitGuess && !limitHeldShown && lastKmh > currentLimit + 3;
+    speedEl.parentNode.classList.toggle('over', over);
+  }
   function onError(err) {
     var msg = err.code === 1 ? 'Location blocked. Allow location for this site.'
             : err.code === 2 ? 'No GPS signal'
             : 'GPS timeout, retrying…';
-    lastKmh = null;
+    lastKmh = null; speedColour();
     trustedFix = null; fastReset();
     gpsStatus = true;
     speedEl.textContent = '--';                // never leave an old speed or limit on screen

@@ -331,3 +331,17 @@ Not in any repo: the source exists only as `YB-Maps-Android-source-vNN.zip` that
 
 ## v116: full-story drive log (OTA seq 83)
 Logging only, no behaviour change. New lines (never coordinates): `trip:` every 15 s on a route (km along, metres off, next/prev step with distance, speed, GPS accuracy, street, limit); `step passed`; `joined the route`; `route set`; the reroute line now ends with the same trip details plus heading, joined, route age, accuracy when asked, offSince, turnN, otherRun; `reroute held back` when the v115 fork/turn guard suppressed an "other road" reroute (15 s rate limit); speed sign lines carry the source (`[OSM maxspeed .. on ..]`, TomTom, guess) and `limit candidate` (4 s rate limit). Helpers stepWords, stepAlong, tripBits. Log cap 2500 lines, 600 chars a line. onOtherRoad guards now set `held` and return false at the end (same return values as v115).
+
+## v117: fixes from the 21 to 26 Dec drive log, then a fresh critic's list (Android OTA tree only, OTA seq 84, 26 Dec 2026)
+- Exits: TomTom's road number at an exit can be the freeway being left. `markLeaving` flags the exit and the forks on its ramp; `stepPhrase` then says the street, or "towards" the signboard (`sign`).
+- Distances to a turn are along the road (`roadLeft`), straight line as fallback.
+- Calls: first call 18 s before the turn (350 to 650 m), "now" 5 s before (100 to 170 m), the 200 m call only when there is time for it. A second turn within 150 m is said in the early call.
+- Weak GPS: no plain-rule reroute when the off-route distance is inside the GPS error (accuracy over 50 m). Over 75 m (`WEAK_ACC_M`) no turn is passed; `navBlind` still says "now" from the last good fix (max 15 s old), says "GPS signal lost" after 10 s and greys the banner. After a gap `skipTurnsBehind` catches up once the car is back at the line.
+- A turn driven past up to 20 m from the route line counts as passed (two fixes, getting further, same direction; never a U-turn).
+- `parkTick`: standing 4 min within 250 m of the destination and under 400 m of route left, no stops left: trip ends. Any 40 m of movement restarts the wait.
+- Speed camera calls only at 18 km/h or more and GPS 50 m or better.
+- Kept trip: `yb-maps-trip` (resumes by itself if the app restarts within 3 min of driving), `yb-maps-trips` (last 8 different trips; "Same trip again" card for the same time of day within 3 h, weekday or weekend). Names and coordinates, on the phone only; included in Copy settings like saved places.
+- Go before the first GPS fix starts by itself (`goWhenGps`, also used by trip links). A failed reroute is spoken once. Trip links cancel a route still being asked for.
+- Trip bar names the next pickup; speed turns red more than 3 km/h over a limit that is not a guess; sideways banner a step larger; rough-position log line once a minute.
+- `tools/drive-sim/`: drives the app with fake GPS, voice and TomTom and prints what it says (`python3 cases.py <ota folder>`). Run it on old and new before every navigation change.
+- Odin: PASS after two rounds. NOT driven on a phone; screen-off timers, the notification's Exit button, real voice timing and the 3D map not tested. Known: closing the app and reopening within 3 min can restart the trip; a long wait at a pickup can miss the resume window.
