@@ -355,3 +355,10 @@ Logging only, no behaviour change. New lines (never coordinates): `trip:` every 
 - Privacy: roads driven stay on the phone. Copy settings leaves out `yb-maps-ways`, `yb-maps-trip` and `yb-maps-trips` (changes v117).
 - `tools/drive-sim/ways.py` tests learning and cameras with a made-up road map.
 - Odin: PASS after two rounds. NOT tried against the real TomTom service or on a phone. Drive log lines start with "usual roads:". Known: roadworks driven round twice are learned until he drives the other way twice; camera poles over 30 m from the line are silent.
+
+## v119: from the first v118 drive log, and a one-paste log (Android OTA tree only, OTA seq 86, 26 Dec 2026)
+- Silent drive (26 Dec 20:02 to 20:11, 9 km): the car joined the route past its first turn, which was never "passed", so no turn was called. `behindCheck`: a turn 60 m or more behind on the route line, three fixes running and heading along the route, is skipped (`skipTurnsBehind`; a stop still to do is never skipped).
+- On foot (`onFoot`: drove on this trip, nothing over 10 km/h for 2 min, under 8 km/h now): no reroute, and no turn call when more than 40 m off the line. The trip ends when he is over 100 m from where he last drove and off the line for 5 min, last driven within 1 km of the destination, or there has been no GPS for 5 min and the last speed was under 15 km/h. At the car, in a jam on the line or in a tunnel the trip stays.
+- "Take exit 11 onto Settlers Way" while on Settlers Way is now "Take exit 11" (`st.same`).
+- Settings > Drive log > **Copy my drives (one paste)** (`ybLogOne`, `ybShort`): everything new since the last copy, repeats left out, trip lines shortened (`~ done/total km, off m, next turn, m, step, km/h, GPS, road, L limit`), a cut-off sentence marked `[CUT]`, at most about 20,800 characters. When it does not fit it says from when. Tapping again within 30 min copies from the same start. Marker `yb-app-log-sent`. The full log stays (Share full log; part by part).
+- Odin: PASS after two rounds. NOT tried on a phone. Known: a clock set back can hide drives from the short log; they are in the full log.
