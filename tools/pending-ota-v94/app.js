@@ -1181,7 +1181,7 @@
       var typedOrig = toEl.value;
       onPick(gw); flash('Going to ' + gn, false, 3000);
       // the route has started and the top panel is now the trip bar, so the check card floats under it (15 s, or ✕)
-      showGoingCard(gw, gn, function () { cancelRouting(); setStatus(gpsStatus ? statusEl.textContent : ''); clearRoute(); resetStops(); toPt = null; toEl.value = typedOrig; showResults(list, onPick); });
+      showGoingCard(gw, gn, function () { if (steps) dlog('trip closed on the Going card'); cancelRouting(); setStatus(gpsStatus ? statusEl.textContent : ''); clearRoute(); resetStops(); toPt = null; toEl.value = typedOrig; showResults(list, onPick); });
       return;
     }
     if (autoPickFn) { var ap = autoPickFn; autoPickFn = null; if (list.length) { ap(list[0]); return; } }
@@ -1848,7 +1848,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v120', YB_WEB_SEQ = 87;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v121', YB_WEB_SEQ = 88;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -3243,6 +3243,9 @@
   }
   setTimeout(function () {
     var t = readJson(TRIP_KEY);
+    // v121 (27 Dec 05:12 and 18:18): two trips stopped in the log without a word. This tells a closed or killed app from the X
+    dlog('app opened' + (t && t.on && !steps && !routing ? ', the last trip was never ended: app closed, stopped or reloaded during it (trip last saved ' + Math.round((Date.now() - t.at) / 60000) + ' min ago)' : ''));
+    if (t && t.on && Date.now() - t.at >= RESUME_MS && !steps && !routing) saveTrip(false);   // too old to carry on: said once, not at every opening
     if (t && t.on && Date.now() - t.at < RESUME_MS && okTrip(t) && !steps && !routing && !toPt && !toEl.value.trim() && !stops.length) {
       dlog('trip carried on after a restart, ' + Math.round((Date.now() - t.at) / 1000) + ' s later');
       fillTrip(t, true);
@@ -3524,7 +3527,10 @@
     return 'YB Maps log, web ' + (typeof YB_WEB_VER !== 'undefined' ? YB_WEB_VER : '?') + '. PART ' + n + ' of ' + parts.length + ' (1 = newest). ' +
       ybLogWhen(pt[0]) + ' to ' + ybLogWhen(pt[pt.length - 1]) + ', ' + pt.length + ' lines.\n' + pt.join('\n') + '\nEND OF PART ' + n + ' (' + pt.length + ' lines)';
   }
-  document.addEventListener('visibilitychange', function () { if (document.hidden && ybLogT) ybLogSave(); });
+  document.addEventListener('visibilitychange', function () {
+    if (steps) dlog(document.hidden ? 'app hidden during the trip (screen off or another app)' : 'app in front again');   // v121
+    if (document.hidden && ybLogT) ybLogSave();
+  });
   window.addEventListener('pagehide', function () { if (ybLogT) ybLogSave(); });
   function ybd(s) { ybLogPush(s); try { if (window.__ybDbg) window.__ybDbg(s); } catch (e) {} }   // Android app only: voice decisions go to the drive log
   function sayWaitMs(kind) {     // Android app: with the screen off a turn may wait 3x longer (its words are checked when it is spoken)
@@ -4748,6 +4754,7 @@
   document.getElementById('undo-btn').addEventListener('click', function () {
     var u = undoData;
     if (!u) return;
+    if (u.steps) dlog('trip put back with Undo');   // v121
     dropUndo();
     cancelRouting();
     closePin(false);
@@ -4786,6 +4793,7 @@
   });
 
   clearEl.addEventListener('click', function () {
+    if (steps) dlog('trip closed with the X, step ' + stepIdx + ' of ' + (steps.length - 1) + (toPt && lastLatLng ? ', ' + Math.round(distM(lastLatLng.lat, lastLatLng.lng, toPt.lat, toPt.lng)) + ' m from the destination' : ''));   // v121
     var keep = routePts && endMarker && routeInputs ? {
       toPt: endMarker.getLatLng(), inputs: routeInputs, startAt: startMarker ? startMarker.getLatLng() : null,
       stops: stops.slice(), fromGps: routeFromGps, viaS: routeViaS, leftDest: leftDest, startPt: routeStartPt,

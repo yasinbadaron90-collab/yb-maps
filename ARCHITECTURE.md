@@ -371,3 +371,12 @@ Logging only, no behaviour change. New lines (never coordinates): `trip:` every 
 - Worker source: `tools/maps-log-worker.js` (two pieces added by hand to the existing Worker; its other routes and cron jobs are untouched). The mail can only go to `REPORT_TO_EMAIL`. Until it is deployed the app says "The mail service is not ready".
 - Test: `tools/drive-sim/mail.py` (trip, off, fail, ui).
 - Odin: PASS after two rounds, on the simulator. NOT tried on a phone, with the screen off, or with real mail. Known: a drive followed by 2,500 other log lines without signal is lost; after the clock is set back by under a day, drives are not mailed until it has caught up, and those in between stay only in the full log.
+
+## v121: the log says how a trip stopped (Android OTA tree only, OTA seq 88, 27 Dec 2026)
+- From the first mailed logs (27 Dec, v120). The short evening drives were fine: turns called, no reroutes, no cameras. But two trips stop in the log without a word: a route set at 05:11 with nothing after 05:12, and one standing about 55 m before its destination at 18:18, next line a rough position at 18:23, probably the app being opened again (a live page would have ended it by itself after 4 min, `parkTick`). The log could not show whether he closed it or the phone stopped the app, so nothing was guessed: only log lines were added, navigation and voice are unchanged.
+- New lines: `app opened` (with "the last trip was never ended ... last saved N min ago" when the kept trip was still on), `app hidden during the trip` / `app in front again`, `trip closed with the X, step a of b, N m from the destination`, `trip closed on the Going card`, `trip put back with Undo`. No coordinates, no street names.
+- A kept trip too old to carry on (over 3 min) is marked ended at the first opening, so it is said once.
+- Reading them: "closed with the X" = he closed it. "never ended" = the app was closed, stopped by the phone, or reloaded; it cannot tell which. A route with a typed start has no trip lines at all.
+- Test: `tools/drive-sim/life.py`. `ways.py` with all its cases takes over 10 minutes: run the cases in groups.
+- Known, not fixed (Odin): parked at the destination with a pickup not done, the trip never ends by itself (`parkTick` waits for the stop).
+- Odin: PASS after two rounds, simulator only. NOT tried on a phone; the notification's Exit button is native and was not checked.
