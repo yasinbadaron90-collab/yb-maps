@@ -1,0 +1,90 @@
+"""python3 arrive.py <ota folder> [case ...]: the log is mailed at arrival and at every opening, and says why when it is not; the limit sign beside a side street. v122"""
+import sys; sys.path[:0]=[__import__('os').path.dirname(__import__('os').path.abspath(__file__))]
+from life import *
+def L(s): return s.log('log mail')
+def there(pw,**k):
+    s=mk(pw,**k); s.fix(0,0,0,90); s.go((1000,400)); s.drive([(0,0),(1000,0),(1000,398)],50); assert not s.ev('!!steps'); return s
+def quick(pw):      # stays on the screen
+    s=there(pw); s.wait(6,1); P(s,'arrived +6 s (want 1)'); print('  ',L(s)); assert len(s.mails)==1 and 'You have arrived' in s.mails[0][1]['text']
+    s.drive([(1000,400),(1000,560)],30); s.wait(1200,15); P(s,'rolled on 20 s to park, 20 min (want 1)'); assert len(s.mails)==1
+    s.drive([(1000,560),(1000,2500)],50); s.wait(400,15); P(s,'next drive, no route (want 2)'); assert len(s.mails)==2 and s.mails[1][1]['from']>s.mails[0][1]['end']; print('  ',L(s)); s.close()
+def leave(pw):      # the app is hidden 1 s after arriving
+    s=there(pw); s.tick(1); hide(s,True); s.pg.wait_for_timeout(100); P(s,'hidden 1 s after arriving (want 1)'); assert len(s.mails)==1; hide(s,False); s.wait(300,15); assert len(s.mails)==1; s.close()
+def closed(pw):     # closed 2 s after arriving, opened for 2.5 s an hour later
+    s=there(pw); s.mode='down'; s.pg.evaluate("window.dispatchEvent(new Event('pagehide'))"); n=len(s.mails); s.mode='ok'; s.pg.reload(); s.tick(2.5); s.boot(); s.pg.wait_for_timeout(100); s.tick(.1)
+    # __ybOta is put in by the test after loading, so the app's own first try at 1.5 s is called again here
+    s.pg.evaluate("window.__ybOta=window.__ybOta||{};1"); s.ev('mailTick()'); s.pg.wait_for_timeout(100); P(s,f'opened for a moment (want {n+1})'); assert len(s.mails)==n+1; s.close()
+def early(pw):      # the app itself tries at 1.5 s: __ybOta there from the start
+    s=there(pw,code=False); s.ev(f"(localStorage.setItem('yb-maps-log-code','{CODE}'),0)"); s.pg.evaluate("window.dispatchEvent(new Event('pagehide'))"); s.pg.add_init_script("window.__ybOta={check:()=>Promise.resolve({}),ok:()=>Promise.resolve({}),apply:()=>Promise.resolve({}),reset:()=>Promise.resolve({})}")
+    n=len(s.mails); s.pg.reload(); s.tick(3); s.pg.wait_for_timeout(200); P(s,f'open 3 s (want {n+1})'); assert len(s.mails)==n+1; s.close()
+def again(pw):      # no answer, then closed: the same mail again, word for word
+    s=there(pw); s.mode='down'; s.wait(8,1); print('  ',L(s)); assert any('failed: no signal' in x for x in L(s)); reopen(s); s.mode='ok'; s.ev('mailSoon()'); s.pg.wait_for_timeout(100); s.tick(1)
+    print('  ',L(s)); assert any('sending again' in x for x in L(s)) and s.mails[-1][1]['text']==s.mails[0][1]['text']; s.wait(3600,30); assert len([m for m in s.mails if m[0]=='ok'])==1; s.close()
+def why(pw):        # held back: every reason once
+    s=mk(pw); s.fix(0,0,0,90); s.go((1000,400)); s.drive([(0,0),(700,0)],50); s.wait(60); s.pg.evaluate("document.getElementById('clear').click()"); s.wait(120); s.pg.evaluate("Object.defineProperty(navigator,'onLine',{value:false,configurable:true})"); s.wait(600,15)
+    print('  ',L(s)); assert [any(w in x for x in L(s)) for w in ('a trip is on','less than 5 minutes','no signal')]==[True]*3 and len(L(s))==3 and not s.mails
+    s.pg.evaluate("Object.defineProperty(navigator,'onLine',{value:true,configurable:true})"); s.wait(60); P(s,'signal back (want 1)'); assert len(s.mails)==1
+    s.mode='bad'; s.drive([(700,0),(2000,0)],50); s.wait(900,15); print('  ',L(s)[-3:]); assert any('code is wrong' in x for x in L(s)); n=len(L(s)); s.wait(3600,30); assert len(L(s))==n; s.close()
+    s=mk(pw); s.wait(900,30); assert not L(s) and not s.mails; print('   no drive: no lines'); s.close()
+OLD='old' in sys.argv[1]
+class Side(Sim):    # a road with 80, a side street without a number that leaves it at a small angle; TomTom says 60 for the side street
+    def serve(s,r):
+        if 'reverseGeocode' in r.request.url: return r.fulfill(json={'addresses':[{'address':{'speedLimit':'60.00KPH'}}]})
+        return Sim.serve(s,r)
+def sign(pw):
+    way=lambda i,n,g,**k:{'type':'way','id':i,'tags':dict({'highway':'tertiary','name':n},**k),'geometry':[dict(lat=ll(*p)[0],lon=ll(*p)[1]) for p in g]}
+    W=[way(1,'Main',[(-500,0),(3000,0)],maxspeed='80'),way(2,'Slip',[(300,10),(340,3),(400,60),(460,300)])]
+    def run(path,nm):
+        s=Side(pw,R,S); s.osm=W; s.fix(0,2,0,90); s.wait2=0; s.tick(4); s.drive(path,40); s.tick(5)
+        out=[x for x in s.log('^limit \\d|^limit null|Speed limit') if 'candidate' not in x]; print('  ',nm,'|',[x[:70] for x in out],[r['text'] for r in s.said()],s.ev('currentLimit'),s.errs); s.close(); return out
+    a=run([(0,2),(290,3),(300,7),(335,7),(350,3),(900,2)],'straight on past the side street')
+    assert OLD or not any('60' in x for x in a); b=run([(0,2),(300,8),(340,4),(400,60),(460,300)],'really into the side street')
+    print('   wrong 60 said:',any('60' in x for x in a),'| 60 shown on the side street:',any('60' in x for x in b))
+def queue(pw):      # stop and go on a road without a number, 14 m beside a road with 80: the 60 must come through (Odin)
+    way=lambda i,n,h,g,**k:{'type':'way','id':i,'tags':dict({'highway':h,'name':n},**k),'geometry':[dict(lat=ll(*p)[0],lon=ll(*p)[1]) for p in g]}
+    s=Side(pw,R,S); s.osm=[way(1,'Main','tertiary',[(-500,0),(3000,0)],maxspeed='80'),way(2,'Service','service',[(300,0),(320,-14),(1500,-14)])]; s.fix(0,0,0,90); s.tick(4); s.drive([(0,0),(296,0)],50); x=320; o=[]
+    for c in range(8):
+        for k in range(4): x+=3; s.fix(x,-14,11,90)
+        for k in range(4): s.fix(x,-14,0,90)
+        o.append(s.ev('currentLimit'))
+    print('   sign every 8 s:',o,s.errs); assert o[-1]==60 and o[2]==60; s.close()
+def frozen(pw):     # arriving with the screen off: the page's timers stand still, only GPS fixes run code (Odin)
+    s=mk(pw); s.pg.add_init_script("(function(){var si=window.setInterval,st=window.setTimeout;window.setInterval=function(f,t){return si(function(){if(!document.hidden)f()},t)};window.setTimeout=function(f,t){return t>=1000?st(function g(){if(document.hidden)return st(g,1000);f()},t):st(f,t)}})()")
+    s.pg.reload(); s.tick(2); s.boot(); s.pg.evaluate("window.__ybOta=window.__ybOta||{};1"); s.fix(0,0,0,90); s.go((1000,400)); s.drive([(0,0),(900,0)],50); hide(s,True); s.drive([(900,0),(1000,0),(1000,398)],50)
+    for i in range(8): s.fix(1000,398,0,0)
+    s.pg.wait_for_timeout(100); P(s,'screen off, 8 fixes after arriving (want 1)'); assert len(s.mails)==1; s.close()
+def resume(pw):     # closed in the middle of a trip and opened again, no GPS yet: nothing is mailed until the trip is done (Odin)
+    s=mk(pw); s.fix(0,0,0,90); s.go((1000,400)); s.drive([(0,0),(700,0)],50); s.tick(6); s.pg.reload(); s.tick(2); s.boot(); s.pg.evaluate("window.__ybOta={};1"); s.wait(20,1); hide(s,True); hide(s,False); assert not s.mails
+    s.drive([(700,0),(1000,0),(1000,398)],50); s.wait(8,1); P(s,'arrived (want 1)'); print('  ',L(s)); assert len(s.mails)==1; s.close()
+class Slow(Side):   # TomTom answers two fixes later
+    held=()
+    def fix(s,*a,**k):
+        Side.fix(s,*a,**k)
+        for h in list(s.held):
+            h[0]-=1
+            if h[0]<0: s.held.remove(h); Side.serve(s,h[1]); s.pg.wait_for_timeout(15)
+    def serve(s,r):
+        if 'reverseGeocode' in r.request.url: s.held=list(s.held)+[[2,r]]; return
+        return Side.serve(s,r)
+def road(i,n,h,g,**k): return {'type':'way','id':i,'tags':dict({'highway':h},**dict(k,**({'name':n} if n else {}))),'geometry':[dict(lat=ll(*p)[0],lon=ll(*p)[1]) for p in g]}
+def slip(pw):       # at a light on a road with 80, beside a slip lane without a number: the sign stays (Odin)
+    s=Slow(pw,R,S); s.osm=[road(1,'Main','tertiary',[(-500,0),(3000,0)],maxspeed='80'),road(2,None,'primary_link',[(300,0),(320,-6),(380,-6),(400,-60)])]; s.fix(0,0,0,90); s.tick(4); s.drive([(0,-2),(300,-2)],50)
+    for x in (310,320,328): s.fix(x,-4,25,90)
+    o=[]
+    for k in range(20): s.fix(330,-4,0,90); o.append(s.ev('currentLimit'))
+    print('  ',sorted(set(map(str,o))),[r['text'] for r in s.said()],s.errs); assert set(o)=={80} and not s.said(); s.close()
+def pieces(pw):     # a road with 80 goes on under the same name in short pieces without a number: TomTom's 60 must show as soon as before (Odin)
+    s=Slow(pw,R,S); s.osm=[road(1,'Main','tertiary',[(-500,0),(300,0)],maxspeed='80')]+[road(10+i,'Main','tertiary',[(300+50*i,0),(350+50*i,0)]) for i in range(24)]; s.fix(0,0,0,90); s.tick(4); s.drive([(0,0),(296,0)],60); o=[]; x=300
+    while x<1450: s.fix(x,0,60,90); o.append(s.ev('currentLimit')); x+=16.7
+    print('   sign each second:',o,s.errs); assert 60 in o[:8]; s.close()
+def unnamed(pw):    # off a road with 120 into unnamed road in 50 m pieces without a number: the 120 must go as soon as before (Odin)
+    s=Slow(pw,R,S); s.osm=[road(1,'Main','trunk',[(-500,0),(3000,0)],maxspeed='120')]+[road(10+i,None,'unclassified',[(300,-50*i),(300,-50*i-50)]) for i in range(24)]; s.fix(0,0,0,90); s.tick(4); s.drive([(0,0),(296,0)],60); o=[]; y=-4
+    while y>-1100: s.fix(300,y,60,180); o.append(s.ev('currentLimit')); y-=16.7
+    print('   sign each second:',o[:30],s.errs); assert 120 not in o[4:]; s.close()
+if __name__=='__main__':
+    with sync_playwright() as pw:
+        for f in [globals()[x] for x in sys.argv[2:] or ('quick','leave','closed','early','again','why','sign','queue','frozen','resume','slip','pieces','unnamed')]:
+            print('==',f.__name__,flush=True)
+            try: f(pw)
+            except AssertionError as e: print('   FAILED',repr(e)[:200],__import__('traceback').format_exc().splitlines()[-3][:120])
+    print('END')
