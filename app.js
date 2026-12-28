@@ -423,7 +423,7 @@
   }
 
   var limitCache = null;           // {lat, lon, ways}
-  var limitFails = 0, limitPend = undefined, limitPendN = 0, limitGuess = false, limitPendAt = 0;   // v111: limitPendAt = when the pending value first showed up
+  var limitFails = 0, limitPend = undefined, limitPendN = 0, limitGuess = false, limitPendAt = 0, limitPendWay = null, limitPendSide = false, limitLastT = 0;   // v111: limitPendAt = when the pending value first showed up
   var ROAD_RE = '^(' + Object.keys(DRIVABLE).join('|') + ')$';
   // moving = true: ignore roads running across our heading (side streets, junction crossings)
   // The number for a road: maxspeed, else the direction-specific one, else the legal default named in
@@ -484,7 +484,8 @@
 
   function pickLimit(lat, lon, moving) {
     limHeldNow = false;
-    var p = { lat: lat, lon: lon }, best = null, bestD = 30, bestB = 0;
+    var sinceT = limitLastT ? Date.now() - limitLastT : 0; limitLastT = Date.now();
+    var p = { lat: lat, lon: lon }, best = null, bestD = 30, bestB = 0, still = false;   // still: the road the sign reads from is also right here, running our way (v122)
     var ways = roadsHere(lat, lon);
     if (!ways) return;
     ways.forEach(function (w) {
@@ -492,9 +493,12 @@
       for (var i = 0; i < w.geometry.length - 1; i++) {
         var g0 = w.geometry[i], g1 = w.geometry[i + 1];
         var d = distToSegM(p, g0, g1);
-        if (d >= bestD) continue;
+        var mine = !still && d < 20 && !!curWay && curWay.name !== 'this road' && (w.tags.name || w.tags.ref) === curWay.name;
+        if (d >= bestD && !mine) continue;
         var b = bearing({ lat: g0.lat, lng: g0.lon }, { lat: g1.lat, lng: g1.lon });
         if (moving && Math.min(angDiff(b, heading), angDiff(b + 180, heading)) > 50) continue;
+        if (mine) still = true;
+        if (d >= bestD) continue;
         bestD = d; best = w; bestB = b;
       }
     });
@@ -510,15 +514,16 @@
     var hw = best.tags.highway || '?';
     limSrc = ov != null ? (lsGet(LIMOV_KEY, {})[best.id] != null ? 'your saved number for this road' : 'name list') : 'OSM maxspeed ' + (best.tags.maxspeed || best.tags['maxspeed:forward'] || best.tags['maxspeed:backward'] || '?') + ' on ' + hw;   // v116
     if (val === undefined) return;                           // one-way-only limits and we are not moving: keep the sign
+    var bare = val == null && !!curWay && roadName !== curWay.name;   // v122: another road, and OSM has no number for it
     if (val == null) {                                       // OSM has no limit here: ask TomTom (once per road stretch)
       val = ttFallback(lat, lon, moving, best.id); limSrc = 'OSM has none on ' + hw + ', TomTom ' + (val === undefined ? 'pending' : val == null ? 'has none' : 'says ' + val);   // v116
       if (val === undefined) {                               // answer pending
-        if (curWay && curWay.id === best.id) return;         // same road as the sign: keep it
+        if (curWay && curWay.id === best.id) { if (limitPendSide) { limitPend = undefined; limitPendN = 0; } return; }         // same road as the sign: keep it
         val = null;                                          // a different road: show "?", never the old road's number
       } else if (val == null) {
         // v112 (24 Dec 12:25, Robert Sobukwe Road): the next piece of the same named road showed a guess of 60 for 5 s while the TomTom
         // question for it waited its turn, then showed the real 70. While only that wait is the reason, the real number stays.
-        if (ttWaiting && roadName && curWay && curWay.name === roadName && currentLimit != null && !limitGuess) return;
+        if (ttWaiting && roadName && curWay && curWay.name === roadName && currentLimit != null && !limitGuess) { if (limitPendSide) { limitPend = undefined; limitPendN = 0; } return; }
         val = legalDefault(best.tags, lat, lon); guess = true; limSrc = 'guess: legal default for ' + hw + ' (OSM and TomTom have none)';   // v116
         var hv = heldGuess(roadName, val, lat, lon);   // v110
         if (hv !== val) { val = hv; limHeldNow = true; limSrc += ', held at the last number seen on this road'; }
@@ -529,8 +534,15 @@
     // a different value must win two fixes in a row before the sign changes (no flicker at junctions)
     // v111 (drive log 24 Dec: 60/80/60/80 within 3-10 s on Robert Sobukwe Road): the new number must also have held for a few
     // seconds, longer when the new piece has no name (a short unnamed piece beside a named main road). The sign never waits when it shows "?".
-    var holdMs = val == null ? 0 : !roadName && curWay && curWay.name && curWay.name !== 'this road' ? 6000 : 3500;
-    if (val === limitPend) limitPendN++; else { limitPend = val; limitPendN = 1; limitPendAt = Date.now(); if (Date.now() - limCandLogAt > 4000) { limCandLogAt = Date.now(); dlog('limit candidate ' + (val == null ? '?' : val) + (guess ? ' (guess)' : '') + ' on ' + (roadName || 'unnamed road') + ' [' + limSrc + '] while showing ' + (currentLimit == null ? '?' : currentLimit) + (limitGuess ? ' (guess)' : '') + ': waits for 2 fixes + ' + Math.round(holdMs / 1000) + ' s'); } }   // v116
+    // v122 (28 Dec morning log, a road with 80): passing a side street without a number turned the sign to "?" after 2 fixes, and its 60 from
+    // TomTom was then shown and spoken at once, because a "?" is replaced without waiting. While the road the sign reads from is still under
+    // the car (still), another road without a number (bare) now has to hold 6 s, a slip road 3.5 s; standing pauses that wait, and TomTom's
+    // answer for the same street goes on with it. Once the old road is left, everything is as before.
+    var side = bare && still;
+    if (side && !moving) { if (limitPendN > 0) limitPendAt += sinceT; return; }
+    var holdMs = side ? (/_link$/.test(hw) ? 3500 : 6000) : val == null ? 0 : !roadName && curWay && curWay.name && curWay.name !== 'this road' ? 6000 : 3500;
+    if (val === limitPend || (side && limitPend === null && limitPendWay === best.id && limitPendN > 0)) { limitPend = val; limitPendN++; } else { limitPend = val; limitPendN = 1; limitPendAt = Date.now(); if (Date.now() - limCandLogAt > 4000) { limCandLogAt = Date.now(); dlog('limit candidate ' + (val == null ? '?' : val) + (guess ? ' (guess)' : '') + ' on ' + (roadName || 'unnamed road') + ' [' + limSrc + '] while showing ' + (currentLimit == null ? '?' : currentLimit) + (limitGuess ? ' (guess)' : '') + ': waits for 2 fixes + ' + Math.round(holdMs / 1000) + ' s'); } }   // v116
+    limitPendWay = best.id; limitPendSide = side;
     if (limitPendN >= 2 && Date.now() - limitPendAt >= holdMs) { limitGuess = guess; curWay = cand; showLimit(val, guess); }
   }
   function lookupLimit(lat, lon, moving) {
@@ -1848,7 +1860,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v121', YB_WEB_SEQ = 88;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v122', YB_WEB_SEQ = 89;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -3163,12 +3175,12 @@
     flash((pr.kind === 'evening' ? 'Evening' : pr.kind === 'morning' ? 'Morning' : 'Trip') + ' run: ' + want.length + ' stops', false, 4000);
     goWhenGps(tok, 30);
   }
-  var tripTok = 0;
+  var tripTok = 0, goWaitAt = 0;   // goWaitAt: last moment a trip was waiting for GPS (v122: the log is not mailed then)
   function goWhenGps(tok, n) {          // cold start: wait for the first GPS fix (n seconds), then preview the route
     if (tok !== tripTok || steps || routing || !toPt) return;
     if (curFix() || (typeof roughStart === 'function' && roughStart())) { go(); return; }   // v76: a fresh rough (Wi-Fi/cell) fix is enough for the preview, like Go
     if (n <= 0) { flash('No GPS yet. Tap Go when it is ready', false, 8000); return; }
-    setStatus('Waiting for GPS…');
+    goWaitAt = Date.now(); setStatus('Waiting for GPS…');
     setTimeout(function () { goWhenGps(tok, n - 1); }, 1000);
   }
 
@@ -3253,6 +3265,7 @@
       return;
     }
     idleCard();
+    mailTick();                         // v122: was 15 s after opening; an app opened for a moment never got there
   }, 1500);
   // v90: ybmaps://trip?dest=Canal+Walk (or <page>?dest=...): fills To with that text and searches it; you pick the result, the route is
   // only previewed, Start stays yours. Nothing is saved and no money data is in the link.
@@ -3430,7 +3443,7 @@
   // Off until his private code is saved in Settings. It never runs while driving, sends every line once, in order, and keeps
   // what did not go out for the next try (signal back, app opened, 5 to 60 minutes).
   var MAIL_URL = 'https://wispy-thunder-bc04.yasin-badaron90.workers.dev/maps-log', MAIL_CODE_KEY = 'yb-maps-log-code', MAIL_ST_KEY = 'yb-app-log-mail', MAIL_Q_KEY = 'yb-app-log-mailq';
-  var MAIL_CHARS = 60000, MAIL_IDLE_MS = 300000, MAIL_DAY_MAX = 20, mailBusy = false, mailNext = 0, mailWait = 0, mailWhy = '', wheelsOn = false, wheelsN = 0, mailArrived = 0, mailMem = null;
+  var MAIL_CHARS = 60000, MAIL_IDLE_MS = 300000, MAIL_DAY_MAX = 20, mailBusy = false, mailNext = 0, mailWait = 0, mailWhy = '', wheelsOn = false, wheelsN = 0, mailArrived = 0, mailMem = null, mailHeld = '', mailTried = false, mailDue = false;
   function mailCode() { try { return localStorage.getItem(MAIL_CODE_KEY) || ''; } catch (e) { return ''; } }
   function mailSt() {                   // mailMem: kept in memory too, so a full phone storage cannot make it send again
     var o; try { o = JSON.parse(localStorage.getItem(MAIL_ST_KEY) || 'null') || {}; } catch (e) { o = {}; }
@@ -3441,14 +3454,29 @@
     if (Date.now() - lastDroveT > MAIL_IDLE_MS) wheelsOn = false;
     wheelsN = kmh >= 15 ? wheelsN + 1 : 0;                                  // one wild GPS speed is not a drive
     if (wheelsN < 3) return;
-    if (Date.now() - mailArrived > 60000) mailArrived = 0;                  // still rolling into the parking is not a new drive
+    if (Date.now() - mailArrived <= 60000) return;                          // still rolling into the parking is not a new drive
+    mailArrived = 0;
     if (!wheelsOn) { wheelsOn = true; dlog('drive started'); }
   }
+  function mailFrom() {                 // everything after this is unsent; null = the phone's clock was set back a little: wait
+    var end = String(mailSt().end || ''), now = ybStamp(new Date());
+    if (end > now) return end < ybStamp(new Date(Date.now() + 86400000)) ? null : '';      // far ahead: the clock was wrong once
+    return end;
+  }
+  function mailLines(end) { var now = ybStamp(new Date()); return ybLogList().filter(function (x) { var k = x.slice(0, 23); return k > end && k <= now; }); }
+  function mailDrove(a) { return a.some(function (x) { return / drive started/.test(x); }) || a.filter(function (x) { return / trip: .* ([2-9]\d|1[0-9]\d) km\/h,/.test(x); }).length >= 2; }
+  // v122 (28 Dec: a drive mailed nearly two hours after arriving, nothing in the log about why): a drive that has to wait says so, once per reason
+  function mailHold(why) {
+    if (why === mailHeld) return;
+    var end = mailFrom();
+    if (end !== null && !mailDrove(mailLines(end))) return;
+    mailHeld = why; dlog('log mail held back: ' + why);
+  }
   function mailNew() {                  // the oldest unsent lines that fit one mail: {from, end, text, more}, or null when there was no drive
-    var end = String(mailSt().end || ''), now = ybStamp(new Date()), l = ybLogList(), n, o, t;
-    if (end > now) { if (end < ybStamp(new Date(Date.now() + 86400000))) return null; end = ''; }   // the phone's clock was set back a little: wait; far ahead: it was wrong once
-    var a = l.filter(function (x) { var k = x.slice(0, 23); return k > end && k <= now; });
-    if (!a.some(function (x) { return / drive started/.test(x); }) && a.filter(function (x) { return / trip: .* ([2-9]\d|1[0-9]\d) km\/h,/.test(x); }).length < 2) return null;
+    var end = mailFrom(), l = ybLogList(), n, o, t;
+    if (end === null) return null;
+    var a = mailLines(end);
+    if (!mailDrove(a)) return null;
     var lost = end && l.length >= 2500 && l[0].slice(0, 23) > end;                 // the log keeps 2500 lines
     n = a.length;
     do { o = ybShort(a.slice(0, n), 1); t = o.join('\n'); if (t.length <= MAIL_CHARS) break; n = Math.floor(n * 0.7); } while (n > 1);
@@ -3464,14 +3492,18 @@
       .then(function (r) { return r.json().then(function (j) { off(); return { st: r.status, ok: r.ok && !!j && j.maps === 1 && j.ok === true, mine: !!j && j.maps === 1 }; }, function () { off(); return { st: r.status, ok: false, mine: false }; }); },
         function (e) { off(); throw e; });
   }
-  function mailFail(why) { mailWhy = why; mailWait = Math.min(3600000, mailWait ? mailWait * 2 : 300000); mailNext = Date.now() + mailWait; }
+  function mailFail(why) { mailWhy = why; mailWait = Math.min(3600000, mailWait ? mailWait * 2 : 300000); mailNext = Date.now() + mailWait; dlog('log mail failed: ' + why + ', next try in ' + Math.round(mailWait / 60000) + ' min or when the app is opened'); }
   function mailTick() {
     var code = mailCode();
-    if (!code || mailBusy || !window.__ybOta || Date.now() < mailNext || mailSt().bad) return;
-    if (steps || routing || Date.now() - lastDroveT < (mailArrived ? 45000 : MAIL_IDLE_MS)) return;       // a trip is on, or the car moved a moment ago
-    if (navigator.onLine === false) return;
+    if (!code || mailBusy || !window.__ybOta || Date.now() < mailNext) return;
+    if (mailSt().bad) return mailHold('the code is wrong, type it again in Settings');
+    if (steps || routing) return mailHold('a trip is on');
+    if (Date.now() - goWaitAt < 3000) return mailHold('a trip waits for GPS to start');
+    if (!mailArrived && Date.now() - lastDroveT < MAIL_IDLE_MS) return mailHold('the car moved less than 5 minutes ago');
+    if (navigator.onLine === false) return mailHold('the phone has no signal');
+    if (mailFrom() === null) return mailHold('the phone clock was set back');
     var st = mailSt(), day = new Date().toDateString(), n = st.day === day ? st.n || 0 : 0;
-    if (n >= MAIL_DAY_MAX) return;
+    if (n >= MAIL_DAY_MAX) return mailHold('already ' + MAIL_DAY_MAX + ' mails today');
     var o = null;                       // a mail without an answer goes out again exactly as it was: the mail service then knows it is the same one
     try { o = JSON.parse(localStorage.getItem(MAIL_Q_KEY) || 'null'); } catch (e) {}
     if (!o || !o.text || !o.end || o.end <= String(st.end || '')) {
@@ -3479,8 +3511,8 @@
       if (!o) return;
       try { localStorage.setItem(MAIL_Q_KEY, JSON.stringify(o)); } catch (e) { mailFail('phone storage is full'); return; }
       wheelsOn = false;                 // what he drives from here on belongs to the next mail and gets its own "drive started"
-    }
-    mailBusy = true;
+    } else if (!mailTried) dlog('log mail: sending again, the last try did not get through');       // the app was closed before the answer came
+    mailTried = true; mailBusy = true;
     mailPost({ code: code, from: o.from, end: o.end, when: o.when, text: o.text }).then(function (r) {
       mailBusy = false;
       var s = mailSt();
@@ -3488,20 +3520,22 @@
         s.end = o.end; s.at = Date.now(); s.when = o.when; s.day = day; s.n = n + 1;
         mailStSave(s);
         try { localStorage.removeItem(MAIL_Q_KEY); } catch (e) {}
-        mailWait = 0; mailWhy = ''; mailNext = Date.now() + (o.more ? 5000 : 60000);
+        mailWait = 0; mailWhy = ''; mailHeld = ''; mailNext = Date.now() + (o.more ? 5000 : 60000);
         dlog('log mailed: ' + o.when);
       } else if (r.mine && (r.st === 413 || r.st === 400)) {          // too big: cut it smaller next time, so it never blocks later drives
         try { localStorage.removeItem(MAIL_Q_KEY); } catch (e) {}
         MAIL_CHARS = Math.max(8000, Math.floor(MAIL_CHARS / 2)); mailFail('mail too big');
-      } else if (r.mine && r.st === 401) { if (mailCode() === code) { s.bad = 1; mailStSave(s); mailWhy = ''; } }       // wrong code: wait for a new one
+      } else if (r.mine && r.st === 401) { if (mailCode() === code) { s.bad = 1; mailStSave(s); mailWhy = ''; dlog('log mail failed: the code is wrong'); } }       // wrong code: wait for a new one
       else mailFail('server said ' + r.st);
     }, function () { mailBusy = false; mailFail('no signal'); });
   }
+  // the first try after arriving: from a timer, or from a GPS fix when the phone holds the timers back (screen off)
+  function mailAfter() { if (mailDue && Date.now() - mailArrived >= 4000) { mailDue = false; mailSoon(); } }
   function mailSoon() { mailNext = 0; mailWait = 0; mailTick(); }
   setInterval(mailTick, 30000);
   setTimeout(mailTick, 15000);
   window.addEventListener('online', function () { setTimeout(mailSoon, 3000); });
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(mailSoon, 3000); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) mailTick(); else setTimeout(mailSoon, 300); });   // v122: also on leaving the app, it may be closed next
   function mailText() {
     var s = mailSt();
     if (!mailCode()) return 'Off. Your drives stay on this phone until you copy them.';
@@ -3967,7 +4001,7 @@
     offSince = 0;
     armed = false; fastReset();
     navReset(arrived === true);
-    if (arrived === true) mailArrived = Date.now();   // v120: at the destination the log may go out sooner
+    if (arrived === true) { mailArrived = Date.now(); mailDue = true; setTimeout(mailAfter, 4100); }   // v120, v122: at the destination the log goes out at once (4 s: "You have arrived" is in it), before he closes the app
     gpsRestArm();     // v86
     tripEl.classList.add('hidden');
     if (!keepResults) resultsEl.innerHTML = '';
@@ -4176,9 +4210,12 @@
   function wayDone(lat, lon) {           // a pickup or the destination was reached
     var w = wayRec; wayRec = null; waysPaused = false;
     try {
-      if (!w || !w.dev.length || w.len < 300 || w.pts.length < 2 || !waysOn()) return;
+      if (!w || !w.dev.length || w.len < 300 || w.pts.length < 2 || !waysOn()) {   // v122: 28 Dec, own turns before three stops and not one line about it
+        dlog('usual roads: this leg not kept, ' + (!waysOn() ? 'switched off in Settings' : !w ? 'no road noted' : !w.dev.length ? 'no own turn, ' + (w.len / 1000).toFixed(1) + ' km noted' : 'only ' + Math.round(w.len) + ' m noted'));
+        return;
+      }
       var e = w.pts[w.pts.length - 1];
-      if (distM(e.lat, e.lon, lat, lon) > WAY_END_M) return;
+      if (distM(e.lat, e.lon, lat, lon) > WAY_END_M) { dlog('usual roads: this leg not kept, last noted ' + Math.round(distM(e.lat, e.lon, lat, lon)) + ' m from the place'); return; }
       var pts = thinPts(w.pts, 4);
       if (pts.length > 2000) return;
       var rec = { e: [Number(lat.toFixed(5)), Number(lon.toFixed(5))], at: Date.now(), d: w.dev.slice(-20).map(function (x) { return Math.round(w.len - x); }), p: encPts(pts) };
@@ -4935,6 +4972,7 @@
     return hit < 2;
   }
   var otherHeldLogAt = 0;
+  function routeHead(lat, lon) { try { var car = carOnRoute(lat, lon); return Math.round((bearing(pointAlong(car.along), pointAlong(car.along + TURN_AHEAD_M)) + 360) % 360); } catch (e) { return '?'; } }   // v122, log only
   // True when the car points well away from where the route goes from the spot the car is level with
   function turnedOff(lat, lon, c) {
     if (c.accuracy > TURN_ACC_M) return false;
@@ -5179,7 +5217,7 @@
            ', on ' + (streetShown || 'an unnamed road') + ', route next: ' + (steps && steps[stepIdx] && steps[stepIdx].name ? steps[stepIdx].name : '?') +
            ', ' + (lastKmh != null ? Math.round(lastKmh) : '?') + ' km/h, GPS +-' + (coords && coords.accuracy != null ? Math.round(coords.accuracy) : '?') + ' m, try ' + unarmedReroutes +
            // v116: the full story
-           ' | ' + tripBits(lat, lon, min) + ', heading ' + Math.round(heading) + ', joined route ' + (joinedRoute ? 'yes' : 'no') + ', route asked ' + (routeAskedAt0 ? Math.round((now - routeAskedAt0) / 1000) + ' s ago' : '?') + ' at GPS +-' + Math.round(routeAskedAcc || 0) + ' m, offSince ' + (offSince ? Math.round((now - offSince) / 1000) + ' s' : '0') + ', turnN ' + turnN + ', otherRun ' + (otherRun ? otherRun.n : 0));
+           ' | ' + tripBits(lat, lon, min) + ', heading ' + Math.round(heading) + ', route heading ' + routeHead(lat, lon) + ', joined route ' + (joinedRoute ? 'yes' : 'no') + ', route asked ' + (routeAskedAt0 ? Math.round((now - routeAskedAt0) / 1000) + ' s ago' : '?') + ' at GPS +-' + Math.round(routeAskedAcc || 0) + ' m, offSince ' + (offSince ? Math.round((now - offSince) / 1000) + ' s' : '0') + ', turnN ' + turnN + ', otherRun ' + (otherRun ? otherRun.n : 0));
       fastSince = 0; awayRun = null; wrongRun = null; turnN = 0; otherRun = null;
       setStatus('Rerouting…');
       drawRoute(L.latLng(lat, lon), toPt, true);
@@ -5638,6 +5676,7 @@
     checkCams(c.latitude, c.longitude, c.speed, kmh, c.accuracy);
     lastAccM = c.accuracy != null ? c.accuracy : 0;   // v115
     noteDrove(c.latitude, c.longitude, kmh, c.accuracy);   // v117
+    try { mailAfter(); } catch (e) {}   // v122: never in the way of the navigation below
     wayFix(c.latitude, c.longitude, c.accuracy == null ? 999 : c.accuracy, kmh);   // v118
     checkRoute(c.latitude, c.longitude, c, pos.timestamp);
     trafficRefresh(c.latitude, c.longitude);
