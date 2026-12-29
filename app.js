@@ -441,7 +441,14 @@
     return v;
   }
   // ---------- Your own limits (typed in while parked) and the K53 / National Road Traffic Regulations defaults ----------
-  var NAME_LIMITS = { 'settlers way': 120 };
+  // v123: a limit can also hold for one part of a road only (box = south, west, north, east, checked against the car): Yasin's word,
+  // 29 Dec: 70 from Valhalla Drive to Modderdam Road; the map's pieces there say 60, 70 and 80. Outside the box the map's number stays.
+  var NAME_LIMITS = { 'settlers way': 120, 'robert sobukwe road': { v: 70, box: [-33.9600, 18.5665, -33.9262, 18.6320] } };
+  function nameLimit(name, lat, lon) {
+    var k = String(name || '').toLowerCase(), x = Object.prototype.hasOwnProperty.call(NAME_LIMITS, k) ? NAME_LIMITS[k] : null;
+    if (!x || !x.box) return x;
+    return lat >= x.box[0] && lat <= x.box[2] && lon >= x.box[1] && lon <= x.box[3] ? x.v : null;
+  }
   var LIMOV_KEY = 'yb-maps-limits', FLAGS_KEY = 'yb-maps-flags';
   function lsGet(k, d) { try { var v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
   function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
@@ -509,7 +516,7 @@
     limHeldNow = false;
     var roadName = best.tags.name || best.tags.ref || null;
     var ov = lsGet(LIMOV_KEY, {})[best.id];
-    if (ov == null && /^(motorway|trunk|primary)$/.test(best.tags.highway || '')) { var nk = String(best.tags.name || '').toLowerCase(); if (Object.prototype.hasOwnProperty.call(NAME_LIMITS, nk)) ov = NAME_LIMITS[nk]; }   // v79h: roads whose OSM pieces carry a wrong number (Settlers Way is 120 all along)
+    if (ov == null && /^(motorway|trunk|primary)$/.test(best.tags.highway || '')) ov = nameLimit(best.tags.name, lat, lon);   // v79h: roads whose OSM pieces carry a wrong number (Settlers Way is 120 all along)
     var val = ov != null ? ov : wayLimit(best.tags, moving ? angDiff(bestB, heading) < 90 : null);
     var hw = best.tags.highway || '?';
     limSrc = ov != null ? (lsGet(LIMOV_KEY, {})[best.id] != null ? 'your saved number for this road' : 'name list') : 'OSM maxspeed ' + (best.tags.maxspeed || best.tags['maxspeed:forward'] || best.tags['maxspeed:backward'] || '?') + ' on ' + hw;   // v116
@@ -1860,7 +1867,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v122', YB_WEB_SEQ = 89;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v123', YB_WEB_SEQ = 90;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
