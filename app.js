@@ -1877,7 +1877,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v126', YB_WEB_SEQ = 93;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v127', YB_WEB_SEQ = 94;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     // v125 (29 Dec, "it doesn't allow me to"): only the words beside a switch could be tapped; now the switch too, in every row
     document.querySelectorAll('.settings .srow > .sw').forEach(function (sw) { sw.addEventListener('click', function () { var k = this.parentNode.querySelector('button'); if (k) k.click(); }); });
@@ -4056,7 +4056,7 @@
     routeLine = endMarker = startMarker = null;
     routeOpts = [];
     routePts = null;
-    offSince = 0;
+    offSince = 0; endT = 0;
     armed = false; fastReset();
     navReset(arrived === true);
     if (arrived === true) { mailArrived = Date.now(); mailDue = true; setTimeout(mailAfter, 4100); }   // v120, v122: at the destination the log goes out at once (4 s: "You have arrived" is in it), before he closes the app
@@ -5187,6 +5187,36 @@
       ', next ' + stepWords(nxs) + (na != null && car ? ' in ' + Math.round(na - car.along) + ' m' : '') + ', prev ' + stepWords(pvs) + (pa != null && car ? ' ' + Math.round(car.along - pa) + ' m ago' : '') + ', step ' + stepIdx + ' of ' + (steps ? steps.length - 1 : 0);
   }
   var weakLogAt = 0, footLogAt = 0;
+  // v127 (29 Dec 16:54, and 27 Dec 18:18): parked 35 m from the destination with the route driven to its end, "arrived" (within 30 m) never came and he
+  // had to close the trip himself. Standing END_STAND_MS within END_M, no stop and no turn still ahead, is arrived too.
+  var END_M = 60, END_STAND_MS = 10000, endT = 0;
+  function stoodAtEnd(lat, lon, c) {
+    var st = steps && steps[stepIdx], car = null, al;
+    var ok = st && routePts && routeFromGps && leftDest && lastDroveLL && !viaList().length && lastKmh != null && lastKmh < 5 && c && c.accuracy <= 30 &&
+      distM(lat, lon, toPt.lat, toPt.lng) <= END_M && !!(car = carOnRoute(lat, lon)) && car.off <= 40 && routeCum[routeCum.length - 1] - car.along <= END_M &&
+      ((al = stepAlong(steps[Math.max(0, steps.length - 2)])) == null ? st.type === 'arrive' : car.along - al >= 10);   // the last turn itself is behind: a step counts as passed 25 m before its corner (Odin: ended at the robot there)
+    if (!ok) { endT = 0; return false; }
+    if (!endT) endT = Date.now();
+    return endDue();
+  }
+  function endDue() {
+    if (!endT || Date.now() - endT < END_STAND_MS) return false;
+    if (!lastLatLng || distM(lastLatLng.lat, lastLatLng.lng, toPt.lat, toPt.lng) > END_M) { endT = 0; return false; }   // another destination chosen meanwhile (Odin)
+    dlog('arrived: standing at the end of the route, ' + Math.round(distM(lastLatLng.lat, lastLatLng.lng, toPt.lat, toPt.lng)) + ' m from the destination');
+    return true;
+  }
+  function arrivedNow() {
+    setStatus('You have arrived');
+    setTimeout(function () { setStatus(''); }, 4000);
+    var wasNav = !!steps;
+    wayDone(toPt.lat, toPt.lng);   // v118
+    var arrPt = toPt, arrName = toEl.value;
+    cancelRouting();   // a reroute still loading must not bring the route back
+    clearRoute(true);
+    resetStops();
+    offerSaveArrived(arrPt, arrName);
+    if (wasNav) speak('You have arrived');
+  }
   function checkRoute(lat, lon, coords, stamp) {
     if (!routePts || !toPt) return;
     // reached the next stop?
@@ -5214,19 +5244,8 @@
     // arrived: not while stops are still to do (unless nav is already on the final leg)
     if (distM(lat, lon, toPt.lat, toPt.lng) > 100 || (routeStartPt && distM(lat, lon, routeStartPt.lat, routeStartPt.lng) > 150)) leftDest = true;
     var onFinal = (leftDest || !routeViaS.length) && (!viaList().length || !steps || (steps[stepIdx] && steps[stepIdx].type === 'arrive'));
-    if (onFinal && distM(lat, lon, toPt.lat, toPt.lng) < 30) {
-      setStatus('You have arrived');
-      setTimeout(function () { setStatus(''); }, 4000);
-      var wasNav = !!steps;
-      wayDone(toPt.lat, toPt.lng);   // v118
-      var arrPt = toPt, arrName = toEl.value;
-      cancelRouting();   // a reroute still loading must not bring the route back
-      clearRoute(true);
-      resetStops();
-      offerSaveArrived(arrPt, arrName);
-      if (wasNav) speak('You have arrived');
-      return;
-    }
+    var stood = stoodAtEnd(lat, lon, coords);   // v127
+    if (onFinal && (stood || distM(lat, lon, toPt.lat, toPt.lng) < 30)) { arrivedNow(); return; }
     if (!routeFromGps) return; // custom start: no rerouting
     updateProgress(lat, lon);
     noteKept(lat, lon);
@@ -5262,8 +5281,10 @@
     }
     var since = now - lastReroute;
     var nextNm = steps && steps[stepIdx] && steps[stepIdx].name ? steps[stepIdx].name : '';
-    var sameNext = !!nextNm && nextNm === lastRerouteNext && now - lastReroute < 120000;   // v111: asked again for the same next street (Dale Road x3, 24 Dec log)
-    if ((fast && since > rerouteGap(sameNext ? Math.max(FAST_GAP_MS, 25000) : FAST_GAP_MS)) || (far && since > rerouteGap(sameNext ? Math.max(REROUTE_GAP_MS, 25000) : REROUTE_GAP_MS))) {
+    // v111: asked again for the same next street (Dale Road x3, 24 Dec log)
+    // v127 (29 Dec 07:04 and 16:31): not when he is more than OFF_ROUTE_M off it. He drove past the turns of the new route and it stayed for 25 s, 95 to 119 m off.
+    var sameNext = !!nextNm && nextNm === lastRerouteNext && now - lastReroute < 120000 && min <= OFF_ROUTE_M;
+    if ((fast && since > rerouteGap(sameNext ? Math.max(FAST_GAP_MS, 25000) : FAST_GAP_MS)) || (far && since > rerouteGap(REROUTE_GAP_MS))) {
       lastReroute = now; lastRerouteNext = nextNm;
       wayLeft(coords && coords.accuracy != null ? coords.accuracy : 999);   // v118
       unarmedReroutes++;
@@ -5307,6 +5328,7 @@
   }
   function parkTick() {
     if (!steps || !routePts || !toPt || !routeFromGps || routing || !lastDroveLL || !parkLL || !leftDest || viaList().length) return;
+    if (endDue()) { arrivedNow(); return; }   // v127: the phone sends few fixes, or none, while the car stands
     var still = Date.now() - lastDroveT, me = lastLatLng, near = distM(lastDroveLL.lat, lastDroveLL.lon, toPt.lat, toPt.lng);
     if (near <= 1000 && still > 300000 && me) {        // parked further off and walked away, or no GPS since (garage)
       var c0 = carOnRoute(me.lat, me.lng);
@@ -5654,7 +5676,7 @@
     roughN++;   // v117: one line a minute, not one every 6 s: it pushed real drives out of the log
     if (Date.now() - roughLogAt > 60000) { ybd('rough position acc=' + Math.round(c.accuracy || 0) + (roughN > 1 ? ' (' + roughN + ' since the last line)' : '')); roughLogAt = Date.now(); roughN = 0; }
     roughLL = rl; roughLLAt = Date.now(); roughAcc = c.accuracy || 9999;
-    lastKmh = null; trustedFix = null; fastReset(); speedColour();
+    lastKmh = null; trustedFix = null; fastReset(); endT = 0; speedColour();
     speedEl.textContent = '--';
     curWay = null; limitPend = undefined; limitPendN = 0; limitGuess = false;
     showStreet(null); showLimit(null); closeLimitPanel();
