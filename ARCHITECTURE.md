@@ -415,3 +415,19 @@ Logging only, no behaviour change. New lines (never coordinates): `trip:` every 
 - If the choice cannot be saved (phone storage full) it says so and the switch does not move.
 - Test: `tools/drive-sim/arrive.py switch`.
 - Odin: PASS, simulator only. Last good commit before it on `android-ota`: 92b5d75 (v124).
+
+## v126 and app 2.15: the phone mails the drive log when Maps is closed (OTA seq 93, APK versionCode 32, 29 Dec 2026, Yasin's ask)
+- Until now an app closed before the mail went out kept the log until the next opening. App 2.15 has a small background job, `MailJob.java` (Android JobScheduler, needs a network, survives a restart of the phone).
+- The page leaves a copy of the unsent log in the phone's own storage (`YBStore.mailKeep(body, end, when, delayMs)`): once a minute while driving, when the app is hidden, and before each try of its own. The job runs 10 min after the last copy during a trip, 5 min when the car just moved, 1 min otherwise; 200 s after the app is closed (`MainActivity.onDestroy`, longer than the 3 min in which a trip is carried on). While the GPS service runs the job only looks again later: the page mails on arrival as before and calls `mailDone`.
+- At every opening and before every try the page asks `YBStore.mailState()`: what the phone mailed is marked as sent (`mailImport`, log line "log mailed by the phone while Maps was closed"), and nothing is sent while the phone is busy. The same text is not mailed twice (the Worker's `Idempotency-Key` is the hash of the text).
+- Wrong code, too big, or 12 tries without luck: the phone drops its copy; the log itself stays in the page. Turning the mail off in Settings drops it too. The native log gets only the number of the try and the answer code.
+- In an app older than 2.15 `mailKeep` is not there and nothing changes; `minBinary` stays 28.
+- `mailOpen`: nothing is mailed in the first 1.5 s after opening, before it is known whether a trip is carried on.
+- New permissions: ACCESS_NETWORK_STATE and RECEIVE_BOOT_COMPLETED (granted without a question).
+- Source: `YB-Maps-Android-source-v126-2.15.zip`, given to Yasin (holds the signing key: never in this repo). `www/` is made from the android-ota files plus `vendor/` and `icons/`, not with `build-www.sh`.
+- `YBStore` is now attached in `NavPlugin.load()`, before the page loads (was after it in `MainActivity`). The log line "app opened" ends with "phone mail yes" or "no".
+- Known limits: a hard kill skips `onDestroy`, then it is 10 min after the last copy (or later after failed tries); one mail at a time: with an earlier drive still waiting, the newer one goes out at the next opening; if the phone's mail went out but the answer was lost, the page can mail those lines again in a longer mail; the same after the phone's clock was set back. MIUI/HyperOS may stop background jobs of a swiped-away app unless Autostart is allowed and battery is set to No restrictions; Android decides the exact minute.
+- Tests: `tools/drive-sim/closed.py` (the page against a stand-in of the phone), `MailJobTest.java` in the source zip (the job against a local server).
+- To build the app again: unpack the source zip, copy the five android-ota files plus `vendor/` and `icons/` into `yb-maps-android/www/`, `npm ci`, `npx cap sync android`, put `debug.keystore` in `~/.android/`, raise `versionCode`, `gradle assembleDebug` (Android SDK 35, Java 21). Check the certificate starts with d2c40e32 and that the page files inside the APK equal the OTA files.
+- For the next app build (LOW, by reading): `NavPlugin.http` still uses fixed-length streaming, so a 401 with the screen off can look like "no signal" (`MailJob` had the same, found by its unit test).
+- Odin: PASS on the page simulator, 9 unit tests and reading. NOTHING was run on Android: install, job timing, HyperOS and `navigator.onLine` with the new permission are not tested. Last good commit before it on `android-ota`: 1b12ef9 (v125).
