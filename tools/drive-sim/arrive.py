@@ -81,9 +81,22 @@ def unnamed(pw):    # off a road with 120 into unnamed road in 50 m pieces witho
     s=Slow(pw,R,S); s.osm=[road(1,'Main','trunk',[(-500,0),(3000,0)],maxspeed='120')]+[road(10+i,None,'unclassified',[(300,-50*i),(300,-50*i-50)]) for i in range(24)]; s.fix(0,0,0,90); s.tick(4); s.drive([(0,0),(296,0)],60); o=[]; y=-4
     while y>-1100: s.fix(300,y,60,180); o.append(s.ev('currentLimit')); y-=16.7
     print('   sign each second:',o[:30],s.errs); assert 120 not in o[4:]; s.close()
+def named(pw):      # v123: 70 only between the two junctions, whatever the pieces say; another road there keeps its own number
+    X=lambda lon:(lon-LON)*KX; Y=lambda lat:(lat-LAT)*KY; y=Y(-33.9567); a=X(18.5665); b=X(18.6320)
+    def go(nm,x0,x1,name,tags,yy=y):
+        s=Side(pw,R,S); L=[x0-300+i*150 for i in range(int((x1-x0+600)/150)+1)]; s.osm=[road(i+1,name,'primary',[(p,yy),(p+150,yy)],**({'maxspeed':tags[i%len(tags)]} if tags[i%len(tags)] else {})) for i,p in enumerate(L)]
+        s.fix(x0,yy,0,90); s.tick(4); o=[]; x=x0
+        while x<x1: s.fix(x,yy,60,90); o.append(s.ev('currentLimit')); x+=16.7
+        print('  ',nm,o,[r['text'] for r in s.said()],s.errs); s.close(); return o
+    n='Robert Sobukwe Road'; o=go('inside',a+1500,a+2300,n,['60','80','70',None]); assert set(o[3:])=={70}
+    o=go('coming in from the west, tagged 60',a-300,a+300,n,['60']); assert o[10]==60 and o[-1]==70
+    o=go('leaving to the east, tagged 80',b-300,b+300,n,['80']); assert o[10]==70 and o[-1]==80
+    o=go('north of the box, tagged 60',a+4000,a+4300,n,['60'],Y(-33.92)); assert set(o[3:])=={60}
+    o=go('another road inside, tagged 60',a+1500,a+1800,'Main',['60']); assert set(o[3:])=={60}
+    o=go('Settlers Way, tagged 100',a+1500,a+1800,'Settlers Way',['100']); assert set(o[3:])=={120}
 if __name__=='__main__':
     with sync_playwright() as pw:
-        for f in [globals()[x] for x in sys.argv[2:] or ('quick','leave','closed','early','again','why','sign','queue','frozen','resume','slip','pieces','unnamed')]:
+        for f in [globals()[x] for x in sys.argv[2:] or ('quick','leave','closed','early','again','why','sign','queue','frozen','resume','slip','pieces','unnamed','named')]:
             print('==',f.__name__,flush=True)
             try: f(pw)
             except AssertionError as e: print('   FAILED',repr(e)[:200],__import__('traceback').format_exc().splitlines()[-3][:120])

@@ -392,3 +392,11 @@ Logging only, no behaviour change. New lines (never coordinates): `trip:` every 
 - Test: `tools/drive-sim/arrive.py`.
 - `ways.py` with all its cases needs over 25 minutes: run the cases in groups.
 - Odin: PASS after four rounds, simulator only. NOT tried on a phone: how long it holds page timers back with the screen off, real mail, real TomTom delays. Last good commit before it on `android-ota`: 7580bb1 (v121).
+
+## v123: Robert Sobukwe Road is 70 from Valhalla Drive to Modderdam Road (Android OTA tree only, OTA seq 90, 29 Dec 2026, Yasin's word)
+- The map data cuts the road into pieces tagged 60, 70 and 80 (some without a number), so the sign and the voice changed on the way. `NAME_LIMITS` can now hold a limit for one part of a road (`{v, box}`, `nameLimit`, checked against the car's position). A limit he typed in himself still wins.
+- From the N2 to Valhalla Drive, and north of Modderdam Road, the map's number stays: he did not confirm those parts.
+- Known: when the road list cannot be loaded, the saved offline roads or TomTom give the number and this list is not used (the same for Settlers Way).
+- Test: `tools/drive-sim/arrive.py named`.
+- Known: just outside the stretch, a piece without a number can show a dashed 70 (a guess, never spoken) for up to 2 km when TomTom is silent. The sign changes up to about 116 m after a junction.
+- Odin: PASS, simulator only. The map says 60 for about 3 km after Valhalla Drive towards Modderdam Road; 70 there rests on his word. Last good commit before it on `android-ota`: cdf4f9e (v122).
