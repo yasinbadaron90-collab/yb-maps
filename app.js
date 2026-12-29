@@ -1877,7 +1877,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v125', YB_WEB_SEQ = 92;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v126', YB_WEB_SEQ = 93;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     // v125 (29 Dec, "it doesn't allow me to"): only the words beside a switch could be tapped; now the switch too, in every row
     document.querySelectorAll('.settings .srow > .sw').forEach(function (sw) { sw.addEventListener('click', function () { var k = this.parentNode.querySelector('button'); if (k) k.click(); }); });
@@ -2326,6 +2326,7 @@
     var moff = document.getElementById('mailoff');
     if (moff) moff.addEventListener('click', function () {
       try { localStorage.removeItem(MAIL_CODE_KEY); localStorage.removeItem(MAIL_Q_KEY); } catch (e) {}
+      mailDropped('');
       var s = mailSt(); delete s.bad; mailStSave(s);
       document.querySelector('#mailtoggle + .sw').classList.remove('on'); moff.parentNode.remove(); document.getElementById('mailmsg').textContent = mailText();
     });
@@ -3273,9 +3274,10 @@
     var c = tripCard(); if (c) resultsEl.appendChild(c);
   }
   setTimeout(function () {
+    mailOpen = true;                    // v126: before this nobody knows yet whether a trip will be carried on
     var t = readJson(TRIP_KEY);
     // v121 (27 Dec 05:12 and 18:18): two trips stopped in the log without a word. This tells a closed or killed app from the X
-    dlog('app opened' + (t && t.on && !steps && !routing ? ', the last trip was never ended: app closed, stopped or reloaded during it (trip last saved ' + Math.round((Date.now() - t.at) / 60000) + ' min ago)' : ''));
+    dlog('app opened' + (t && t.on && !steps && !routing ? ', the last trip was never ended: app closed, stopped or reloaded during it (trip last saved ' + Math.round((Date.now() - t.at) / 60000) + ' min ago)' : '') + (window.__ybOta ? ', phone mail ' + (mailNative() ? 'yes' : 'no') : ''));
     if (t && t.on && Date.now() - t.at >= RESUME_MS && !steps && !routing) saveTrip(false);   // too old to carry on: said once, not at every opening
     if (t && t.on && Date.now() - t.at < RESUME_MS && okTrip(t) && !steps && !routing && !toPt && !toEl.value.trim() && !stops.length) {
       dlog('trip carried on after a restart, ' + Math.round((Date.now() - t.at) / 1000) + ' s later');
@@ -3462,7 +3464,7 @@
   // Off until his private code is saved in Settings. It never runs while driving, sends every line once, in order, and keeps
   // what did not go out for the next try (signal back, app opened, 5 to 60 minutes).
   var MAIL_URL = 'https://wispy-thunder-bc04.yasin-badaron90.workers.dev/maps-log', MAIL_CODE_KEY = 'yb-maps-log-code', MAIL_ST_KEY = 'yb-app-log-mail', MAIL_Q_KEY = 'yb-app-log-mailq';
-  var MAIL_CHARS = 60000, MAIL_IDLE_MS = 300000, MAIL_DAY_MAX = 20, mailBusy = false, mailNext = 0, mailWait = 0, mailWhy = '', wheelsOn = false, wheelsN = 0, mailArrived = 0, mailMem = null, mailHeld = '', mailTried = false, mailDue = false;
+  var MAIL_CHARS = 60000, MAIL_IDLE_MS = 300000, MAIL_DAY_MAX = 20, mailBusy = false, mailNext = 0, mailWait = 0, mailWhy = '', wheelsOn = false, wheelsN = 0, mailArrived = 0, mailMem = null, mailHeld = '', mailTried = false, mailDue = false, mailOpen = false;
   function mailCode() { try { return localStorage.getItem(MAIL_CODE_KEY) || ''; } catch (e) { return ''; } }
   function mailSt() {                   // mailMem: kept in memory too, so a full phone storage cannot make it send again
     var o; try { o = JSON.parse(localStorage.getItem(MAIL_ST_KEY) || 'null') || {}; } catch (e) { o = {}; }
@@ -3512,10 +3514,43 @@
         function (e) { off(); throw e; });
   }
   function mailFail(why) { mailWhy = why; mailWait = Math.min(3600000, mailWait ? mailWait * 2 : 300000); mailNext = Date.now() + mailWait; dlog('log mail failed: ' + why + ', next try in ' + Math.round(mailWait / 60000) + ' min or when the app is opened'); }
+  // v126 (app 2.15 and newer): the phone keeps a copy of the unsent log and mails it by itself when Maps is closed (MailJob.java). In an
+  // older app YBStore has no mailKeep and nothing here does anything. All three calls answer at once.
+  var mailKept = 0;
+  function mailNative() { return !!(window.YBStore && typeof window.YBStore.mailKeep === 'function'); }
+  function mailImport() {               // what the phone mailed while Maps was closed. True = it is mailing right now
+    if (!mailNative()) return false;
+    var o; try { o = JSON.parse(window.YBStore.mailState() || '{}'); } catch (e) { return false; }
+    var s = mailSt(), end = String(o.sentEnd || '');
+    if (end > String(s.end || '') && end <= ybStamp(new Date())) {
+      var day = new Date(+o.sentAt || Date.now()).toDateString();
+      s.n = (s.day === day ? s.n || 0 : 0) + 1; s.day = day; s.end = end; s.at = +o.sentAt || Date.now(); s.when = String(o.sentWhen || '');
+      mailStSave(s);
+      try { localStorage.removeItem(MAIL_Q_KEY); } catch (e) {}
+      wheelsOn = false; mailWhy = ''; mailHeld = '';
+      dlog('log mailed by the phone while Maps was closed: ' + s.when + ', at ' + ybStamp(new Date(s.at)).slice(11, 16));
+    }
+    return !!o.busy;
+  }
+  function mailKeep(now) {              // once a minute while driving, and when the app is hidden or a mail did not go out
+    if (!mailNative() || !mailCode() || mailBusy || !mailOpen || (!now && Date.now() - mailKept < 60000)) return;
+    mailKept = Date.now();
+    try {
+      if (mailImport() || mailSt().bad) return;
+      var st = mailSt(), o = null;
+      try { o = JSON.parse(localStorage.getItem(MAIL_Q_KEY) || 'null'); } catch (e) {}
+      if (!o || !o.text || !o.end || o.end <= String(st.end || '')) o = mailNew();      // the waiting mail word for word, or the new lines
+      if (!o) return;
+      mailGive(o, steps || routing || Date.now() - goWaitAt < 3000 ? 600000 : !mailArrived && Date.now() - lastDroveT < MAIL_IDLE_MS ? MAIL_IDLE_MS : 60000);
+    } catch (e) { dlog('log mail: no copy for the phone (' + String(e && e.message).slice(0, 40) + ')'); }
+  }
+  function mailGive(o, ms) { window.YBStore.mailKeep(JSON.stringify({ code: mailCode(), from: o.from, end: o.end, when: o.when, text: o.text }), o.end, o.when, ms); }
+  function mailDropped(end) { try { if (mailNative()) window.YBStore.mailDone(end); } catch (e) {} }
   function mailTick() {
     var code = mailCode();
-    if (!code || mailBusy || !window.__ybOta || Date.now() < mailNext) return;
+    if (!code || mailBusy || !mailOpen || !window.__ybOta || Date.now() < mailNext) return;
     if (mailSt().bad) return mailHold('the code is wrong, type it again in Settings');
+    if (mailImport()) return mailHold('the phone is mailing it now');
     if (steps || routing) return mailHold('a trip is on');
     if (Date.now() - goWaitAt < 3000) return mailHold('a trip waits for GPS to start');
     if (!mailArrived && Date.now() - lastDroveT < MAIL_IDLE_MS) return mailHold('the car moved less than 5 minutes ago');
@@ -3531,6 +3566,7 @@
       try { localStorage.setItem(MAIL_Q_KEY, JSON.stringify(o)); } catch (e) { mailFail('phone storage is full'); return; }
       wheelsOn = false;                 // what he drives from here on belongs to the next mail and gets its own "drive started"
     } else if (!mailTried) dlog('log mail: sending again, the last try did not get through');       // the app was closed before the answer came
+    try { if (mailNative()) mailGive(o, 60000); } catch (e) {}       // closed before the answer comes: the phone mails exactly this text
     mailTried = true; mailBusy = true;
     mailPost({ code: code, from: o.from, end: o.end, when: o.when, text: o.text }).then(function (r) {
       mailBusy = false;
@@ -3539,12 +3575,14 @@
         s.end = o.end; s.at = Date.now(); s.when = o.when; s.day = day; s.n = n + 1;
         mailStSave(s);
         try { localStorage.removeItem(MAIL_Q_KEY); } catch (e) {}
+        mailDropped(o.end);
         mailWait = 0; mailWhy = ''; mailHeld = ''; mailNext = Date.now() + (o.more ? 5000 : 60000);
         dlog('log mailed: ' + o.when);
       } else if (r.mine && (r.st === 413 || r.st === 400)) {          // too big: cut it smaller next time, so it never blocks later drives
         try { localStorage.removeItem(MAIL_Q_KEY); } catch (e) {}
+        mailDropped('');
         MAIL_CHARS = Math.max(8000, Math.floor(MAIL_CHARS / 2)); mailFail('mail too big');
-      } else if (r.mine && r.st === 401) { if (mailCode() === code) { s.bad = 1; mailStSave(s); mailWhy = ''; dlog('log mail failed: the code is wrong'); } }       // wrong code: wait for a new one
+      } else if (r.mine && r.st === 401) { if (mailCode() === code) { s.bad = 1; mailStSave(s); mailDropped(''); mailWhy = ''; dlog('log mail failed: the code is wrong'); } }       // wrong code: wait for a new one
       else mailFail('server said ' + r.st);
     }, function () { mailBusy = false; mailFail('no signal'); });
   }
@@ -3554,7 +3592,8 @@
   setInterval(mailTick, 30000);
   setTimeout(mailTick, 15000);
   window.addEventListener('online', function () { setTimeout(mailSoon, 3000); });
-  document.addEventListener('visibilitychange', function () { if (document.hidden) mailTick(); else setTimeout(mailSoon, 300); });   // v122: also on leaving the app, it may be closed next
+  document.addEventListener('visibilitychange', function () { if (document.hidden) { mailTick(); mailKeep(true); } else setTimeout(mailSoon, 300); });   // v122: also on leaving the app, it may be closed next
+  window.addEventListener('pagehide', function () { mailKeep(true); });
   function mailText() {
     var s = mailSt();
     if (!mailCode()) return 'Off. Your drives stay on this phone until you copy them.';
@@ -5695,7 +5734,7 @@
     checkCams(c.latitude, c.longitude, c.speed, kmh, c.accuracy);
     lastAccM = c.accuracy != null ? c.accuracy : 0;   // v115
     noteDrove(c.latitude, c.longitude, kmh, c.accuracy);   // v117
-    try { mailAfter(); } catch (e) {}   // v122: never in the way of the navigation below
+    try { mailAfter(); if (lastKmh != null && lastKmh >= 5) mailKeep(); } catch (e) {}   // v122, v126: never in the way of the navigation below
     wayFix(c.latitude, c.longitude, c.accuracy == null ? 999 : c.accuracy, kmh);   // v118
     checkRoute(c.latitude, c.longitude, c, pos.timestamp);
     trafficRefresh(c.latitude, c.longitude);
