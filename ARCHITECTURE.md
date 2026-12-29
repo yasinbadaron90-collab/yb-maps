@@ -400,3 +400,12 @@ Logging only, no behaviour change. New lines (never coordinates): `trip:` every 
 - Test: `tools/drive-sim/arrive.py named`.
 - Known: just outside the stretch, a piece without a number can show a dashed 70 (a guess, never spoken) for up to 2 km when TomTom is silent. The sign changes up to about 116 m after a junction.
 - Odin: PASS, simulator only. The map says 60 for about 3 km after Valhalla Drive towards Modderdam Road; 70 there rests on his word. Last good commit before it on `android-ota`: cdf4f9e (v122).
+
+## v124: Modderdam Road is 70 too, and ramps beside a freeway are ignored (Android OTA tree only, OTA seq 91, 29 Dec 2026, his word and the 29 Dec morning log)
+- `NAME_LIMITS`: Modderdam Road 70 from Robert Sobukwe Road to Peter Barlow Drive (the map: 60, then 80). A limit with a box also holds on `tertiary` and `secondary` roads; without a box still only motorway, trunk and primary. The second Modderdam Road further north keeps the map's number.
+- `pickLimit`: a slip road (`_link`) with its own number, lying nearer to the car than the freeway line for over 6 s, was shown and spoken (60 on a 120 road). It is now ignored while the road the sign reads from is still under the car, the car is on the route, and the next and the last turn are over 400 m away (`noTurnNear`), for at most 10 s of driving per ramp; then the normal waits (6 s) decide. In the log the ramp lay nearest for about 7 to 8 s. A number he typed himself for a ramp still wins. Cost: on a ramp the route does not know about, the freeway's number stays up to about 10 s longer. Without a route nothing changes.
+- The short log leaves out the "Waiting set by" lines (one a second while a trip waits for GPS).
+- Proven by the 29 Dec morning log (v123 on his phone): log mailed 5 s after arriving; Robert Sobukwe Road stayed on 70. "Usual roads" is switched off in his Settings: that is why no drives are kept.
+- Known, not fixed: on two mornings "Take exit 15 towards ... now" was cut about 4 s in by the next turn's early call.
+- Test: `tools/drive-sim/arrive.py named ramp`.
+- Odin: PASS after three rounds, simulator only. Last good commit before it on `android-ota`: c73a78b (v123).

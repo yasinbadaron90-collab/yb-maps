@@ -423,7 +423,7 @@
   }
 
   var limitCache = null;           // {lat, lon, ways}
-  var limitFails = 0, limitPend = undefined, limitPendN = 0, limitGuess = false, limitPendAt = 0, limitPendWay = null, limitPendSide = false, limitLastT = 0;   // v111: limitPendAt = when the pending value first showed up
+  var limitFails = 0, limitPend = undefined, limitPendN = 0, limitGuess = false, limitPendAt = 0, limitPendWay = null, limitPendSide = false, limitLastT = 0, linkMs = 0;   // v111: limitPendAt = when the pending value first showed up
   var ROAD_RE = '^(' + Object.keys(DRIVABLE).join('|') + ')$';
   // moving = true: ignore roads running across our heading (side streets, junction crossings)
   // The number for a road: maxspeed, else the direction-specific one, else the legal default named in
@@ -443,10 +443,12 @@
   // ---------- Your own limits (typed in while parked) and the K53 / National Road Traffic Regulations defaults ----------
   // v123: a limit can also hold for one part of a road only (box = south, west, north, east, checked against the car): Yasin's word,
   // 29 Dec: 70 from Valhalla Drive to Modderdam Road; the map's pieces there say 60, 70 and 80. Outside the box the map's number stays.
-  var NAME_LIMITS = { 'settlers way': 120, 'robert sobukwe road': { v: 70, box: [-33.9600, 18.5665, -33.9262, 18.6320] } };
-  function nameLimit(name, lat, lon) {
+  var NAME_LIMITS = { 'settlers way': 120, 'robert sobukwe road': { v: 70, box: [-33.9600, 18.5665, -33.9262, 18.6320] },
+    'modderdam road': { v: 70, box: [-33.9268, 18.6312, -33.9240, 18.6533] } };   // v124, 29 Dec: from there to Peter Barlow Drive (the map: 60, then 80)
+  function nameLimit(name, hw, lat, lon) {
     var k = String(name || '').toLowerCase(), x = Object.prototype.hasOwnProperty.call(NAME_LIMITS, k) ? NAME_LIMITS[k] : null;
-    if (!x || !x.box) return x;
+    if (!x || !(x.box ? /^(trunk|primary|secondary|tertiary)$/ : /^(motorway|trunk|primary)$/).test(hw || '')) return null;
+    if (!x.box) return x;
     return lat >= x.box[0] && lat <= x.box[2] && lon >= x.box[1] && lon <= x.box[3] ? x.v : null;
   }
   var LIMOV_KEY = 'yb-maps-limits', FLAGS_KEY = 'yb-maps-flags';
@@ -489,6 +491,10 @@
     return r.val < guessVal ? r.val : guessVal;
   }
 
+  function noTurnNear(lat, lon) {       // on the route, over 400 m before the next turn and over 400 m past the last one
+    var car = steps && routePts ? carOnRoute(lat, lon) : null, n = car && stepAlong(steps[stepIdx]), p = car && stepIdx > 1 ? stepAlong(steps[stepIdx - 1]) : null;
+    return !!car && car.off <= 20 && n != null && n - car.along > 400 && (p == null || car.along - p > 400);
+  }
   function pickLimit(lat, lon, moving) {
     limHeldNow = false;
     var sinceT = limitLastT ? Date.now() - limitLastT : 0; limitLastT = Date.now();
@@ -516,9 +522,10 @@
     limHeldNow = false;
     var roadName = best.tags.name || best.tags.ref || null;
     var ov = lsGet(LIMOV_KEY, {})[best.id];
-    if (ov == null && /^(motorway|trunk|primary)$/.test(best.tags.highway || '')) ov = nameLimit(best.tags.name, lat, lon);   // v79h: roads whose OSM pieces carry a wrong number (Settlers Way is 120 all along)
+    if (ov == null) ov = nameLimit(best.tags.name, best.tags.highway, lat, lon);   // v79h: roads whose OSM pieces carry a wrong number (Settlers Way is 120 all along)
     var val = ov != null ? ov : wayLimit(best.tags, moving ? angDiff(bestB, heading) < 90 : null);
     var hw = best.tags.highway || '?';
+    if (!/_link$/.test(hw)) linkMs = 0;                      // v124: off the ramp; here, before any return
     limSrc = ov != null ? (lsGet(LIMOV_KEY, {})[best.id] != null ? 'your saved number for this road' : 'name list') : 'OSM maxspeed ' + (best.tags.maxspeed || best.tags['maxspeed:forward'] || best.tags['maxspeed:backward'] || '?') + ' on ' + hw;   // v116
     if (val === undefined) return;                           // one-way-only limits and we are not moving: keep the sign
     var bare = val == null && !!curWay && roadName !== curWay.name;   // v122: another road, and OSM has no number for it
@@ -545,6 +552,9 @@
     // TomTom was then shown and spoken at once, because a "?" is replaced without waiting. While the road the sign reads from is still under
     // the car (still), another road without a number (bare) now has to hold 6 s, a slip road 3.5 s; standing pauses that wait, and TomTom's
     // answer for the same street goes on with it. Once the old road is left, everything is as before.
+    // v124 (29 Dec morning log, freeway with 120): a ramp with its own 60 beside the car for over 6 s was shown and spoken. While the freeway
+    // is still under the car and the route has no turn near, a slip road is not the car's road, for 10 s of driving at most (then the normal waits decide: he may be on it).
+    if (/_link$/.test(hw) && ov == null && still && linkMs < 10000 && roadName !== curWay.name && noTurnNear(lat, lon)) { if (moving) linkMs += Math.min(sinceT, 2000); limitPend = undefined; limitPendN = 0; return; }
     var side = bare && still;
     if (side && !moving) { if (limitPendN > 0) limitPendAt += sinceT; return; }
     var holdMs = side ? (/_link$/.test(hw) ? 3500 : 6000) : val == null ? 0 : !roadName && curWay && curWay.name && curWay.name !== 'this road' ? 6000 : 3500;
@@ -1867,7 +1877,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v123', YB_WEB_SEQ = 90;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v124', YB_WEB_SEQ = 91;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     var sw = document.querySelector('.settings .sw');
     if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
@@ -3403,7 +3413,7 @@
     list.forEach(function (l) {
       var m = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)\.\d+ ([\s\S]*)$/.exec(l), t = m ? m[3] : l, x;
       if (!m) return;
-      if (/^(say queued|limit candidate|route answer in|route applied|roads along route: on|cam voice skipped|overpass server \d ok)/.test(t)) return;
+      if (/^(Waiting set by|say queued|limit candidate|route answer in|route applied|roads along route: on|cam voice skipped|overpass server \d ok)/.test(t)) return;
       if (/^traffic: 0 stretches/.test(t)) return;
       if (/^rough position/.test(t)) { if (rough) return; rough = true; } else rough = false;      // GPS weak: the first line of each stretch
       if (/^say ended/.test(t)) { open = -1; return; }

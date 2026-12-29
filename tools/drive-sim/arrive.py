@@ -83,8 +83,8 @@ def unnamed(pw):    # off a road with 120 into unnamed road in 50 m pieces witho
     print('   sign each second:',o[:30],s.errs); assert 120 not in o[4:]; s.close()
 def named(pw):      # v123: 70 only between the two junctions, whatever the pieces say; another road there keeps its own number
     X=lambda lon:(lon-LON)*KX; Y=lambda lat:(lat-LAT)*KY; y=Y(-33.9567); a=X(18.5665); b=X(18.6320)
-    def go(nm,x0,x1,name,tags,yy=y):
-        s=Side(pw,R,S); L=[x0-300+i*150 for i in range(int((x1-x0+600)/150)+1)]; s.osm=[road(i+1,name,'primary',[(p,yy),(p+150,yy)],**({'maxspeed':tags[i%len(tags)]} if tags[i%len(tags)] else {})) for i,p in enumerate(L)]
+    def go(nm,x0,x1,name,tags,yy=y,hw='primary'):
+        s=Side(pw,R,S); L=[x0-300+i*150 for i in range(int((x1-x0+600)/150)+1)]; s.osm=[road(i+1,name,hw,[(p,yy),(p+150,yy)],**({'maxspeed':tags[i%len(tags)]} if tags[i%len(tags)] else {})) for i,p in enumerate(L)]
         s.fix(x0,yy,0,90); s.tick(4); o=[]; x=x0
         while x<x1: s.fix(x,yy,60,90); o.append(s.ev('currentLimit')); x+=16.7
         print('  ',nm,o,[r['text'] for r in s.said()],s.errs); s.close(); return o
@@ -93,10 +93,28 @@ def named(pw):      # v123: 70 only between the two junctions, whatever the piec
     o=go('leaving to the east, tagged 80',b-300,b+300,n,['80']); assert o[10]==70 and o[-1]==80
     o=go('north of the box, tagged 60',a+4000,a+4300,n,['60'],Y(-33.92)); assert set(o[3:])=={60}
     o=go('another road inside, tagged 60',a+1500,a+1800,'Main',['60']); assert set(o[3:])=={60}
+    M='Modderdam Road'; m=Y(-33.9250); c=X(18.6533)
+    o=go('Modderdam, tagged 60 and 80',X(18.634),X(18.642),M,['60','80'],m,'tertiary'); assert set(o[3:])=={70}
+    o=go('Modderdam, past Peter Barlow, tagged 80',c-300,c+300,M,['80'],m,'tertiary'); assert o[10]==70 and o[-1]==80
+    o=go('Modderdam, the other one further north, tagged 60',X(18.634),X(18.637),M,['60'],Y(-33.9150),'residential'); assert set(o[3:])=={60}
     o=go('Settlers Way, tagged 100',a+1500,a+1800,'Settlers Way',['100']); assert set(o[3:])=={120}
+def ramp(pw):       # v124: on a freeway with 120, a ramp tagged 60 lies nearer than the freeway line for 12 s: the sign stays; taking the ramp still works
+    RR=[(0,0),(4000,0),(4300,-250),(4300,-900)]
+    for take in (False,True):
+        s=Slow(pw,RR,[I('DEPART',(0,0),street='Settlers Way'),I('TAKE_EXIT',(4000,0),street='Exit Road',turnAngleInDecimalDegrees=20),I('ARRIVE',(4300,-900))]); s.osm=[road(1,'Settlers Way','trunk',[(-500,0),(6000,0)]),road(2,None,'motorway_link',[(900,-30),(1000,-12),(1300,-12),(1400,-60)],maxspeed='60'),road(3,None,'motorway_link',[(4000,0),(4300,-250),(4300,-900)],maxspeed='60')]
+        s.fix(0,0,0,90); s.go((4300,-900)); s.tick(3); s.drive([(0,-8),(3000,-8)] if not take else [(3000,-4),(4000,-2),(4300,-250),(4300,-600)],80); print('   takes the exit' if take else '   passes the ramp',s.ev('currentLimit'),[r['text'] for r in s.said() if 'limit' in r['text']],s.errs)
+        assert s.ev('currentLimit')==(60 if take else 120) and (take or not [r for r in s.said() if 'limit 60' in r['text']]); s.close()
+def lane(pw):       # v124: really on a long lane with 60, 12 m beside a freeway with 120, and the route gives no turn for it: 60 must come (Odin)
+    s=Slow(pw,[(0,-12),(4000,-12)],[I('DEPART',(0,-12),street='Lane'),I('ARRIVE',(4000,-12))]); s.osm=[road(1,'Settlers Way','trunk',[(-900,0),(6000,0)]),road(2,None,'motorway_link',[(300,0),(340,-12),(5000,-12)],maxspeed='60')]
+    s.fix(-300,0,80,90); s.tick(3); s.fix(-280,0,80,90); s.go((4000,-12)); o=[]; x=-260
+    while x<1500: s.fix(x,0 if x<300 else -12,80,90); o.append((round(x),s.ev('currentLimit'))); x+=22.2
+    at=[a for a,b in o if b==60][:1]; print('   60 shown at',at,'m (lane starts at 300)',o[0],o[-1],s.errs); assert at and at[0]<800 and o[-1][1]==60; s.close()
+def ramps(pw):      # v124: four ramps with 60 one after the other beside a freeway with 120: never a word (Odin)
+    s=Slow(pw,[(0,0),(6000,0)],[I('DEPART',(0,0),street='Settlers Way'),I('ARRIVE',(6000,0))]); s.osm=[road(1,'Settlers Way','trunk',[(-500,0),(7000,0)])]+[road(2+i,None,'motorway_link',[(900+1200*i,-30),(950+1200*i,-12),(1150+1200*i,-12),(1200+1200*i,-60)],maxspeed='60') for i in range(4)]
+    s.fix(0,0,0,90); s.go((6000,0)); s.tick(3); s.drive([(0,-8),(5500,-8)],80); print('  ',s.ev('currentLimit'),[r['text'] for r in s.said() if 'limit' in r['text']],s.errs); assert s.ev('currentLimit')==120 and not [r for r in s.said() if 'limit 60' in r['text']]; s.close()
 if __name__=='__main__':
     with sync_playwright() as pw:
-        for f in [globals()[x] for x in sys.argv[2:] or ('quick','leave','closed','early','again','why','sign','queue','frozen','resume','slip','pieces','unnamed','named')]:
+        for f in [globals()[x] for x in sys.argv[2:] or ('quick','leave','closed','early','again','why','sign','queue','frozen','resume','slip','pieces','unnamed','named','ramp','lane','ramps')]:
             print('==',f.__name__,flush=True)
             try: f(pw)
             except AssertionError as e: print('   FAILED',repr(e)[:200],__import__('traceback').format_exc().splitlines()[-3][:120])
