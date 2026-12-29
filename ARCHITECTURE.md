@@ -409,3 +409,9 @@ Logging only, no behaviour change. New lines (never coordinates): `trip:` every 
 - Known, not fixed: on two mornings "Take exit 15 towards ... now" was cut about 4 s in by the next turn's early call.
 - Test: `tools/drive-sim/arrive.py named ramp`.
 - Odin: PASS after three rounds, simulator only. Last good commit before it on `android-ota`: c73a78b (v123).
+
+## v125: the switches in Settings can be tapped (Android OTA tree only, OTA seq 92, 29 Dec 2026, he could not switch "Use my usual roads" on)
+- Since v118 only the words beside the switch reacted (`#waystoggle`), the switch itself was a drawing; only the first switch (Business search) had a tap of its own. `otaWire` now gives every `.srow > .sw` in Settings the tap of the button in its row.
+- If the choice cannot be saved (phone storage full) it says so and the switch does not move.
+- Test: `tools/drive-sim/arrive.py switch`.
+- Odin: PASS, simulator only. Last good commit before it on `android-ota`: 92b5d75 (v124).

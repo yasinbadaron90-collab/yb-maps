@@ -1877,10 +1877,10 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v124', YB_WEB_SEQ = 91;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v125', YB_WEB_SEQ = 92;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
-    var sw = document.querySelector('.settings .sw');
-    if (sw) sw.addEventListener('click', function () { var k = document.getElementById('keytoggle'); if (k) k.click(); });
+    // v125 (29 Dec, "it doesn't allow me to"): only the words beside a switch could be tapped; now the switch too, in every row
+    document.querySelectorAll('.settings .srow > .sw').forEach(function (sw) { sw.addEventListener('click', function () { var k = this.parentNode.querySelector('button'); if (k) k.click(); }); });
     var b = document.getElementById('otabtn'), m = document.getElementById('otamsg');
     if (!b || !m || !window.__ybOta) return;
     var offer = null;
@@ -2497,8 +2497,10 @@
     })();
     document.getElementById('waystoggle').addEventListener('click', function () {   // v118
       var on = !waysOn(); try { localStorage.setItem(WAYS_OFF_KEY, on ? '0' : '1'); } catch (e) {}
+      if (waysOn() !== on) { flash('Could not save that: the phone storage is full', true, 5000); return; }   // v125
       if (!on) wayRec = null;
-      this.parentNode.querySelector('.sw').classList.toggle('on', on);
+      var sw = this.parentNode.querySelector('.sw');
+      sw.classList.toggle('on', on); sw.setAttribute('aria-label', 'Usual roads ' + (on ? 'on' : 'off'));
       flash(on ? 'Your usual roads are used' : 'Usual roads off: TomTom\u2019s route only', false, 3000);
     });
     document.getElementById('waysforget').addEventListener('click', function () {

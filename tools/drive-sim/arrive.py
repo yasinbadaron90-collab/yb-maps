@@ -112,9 +112,20 @@ def lane(pw):       # v124: really on a long lane with 60, 12 m beside a freeway
 def ramps(pw):      # v124: four ramps with 60 one after the other beside a freeway with 120: never a word (Odin)
     s=Slow(pw,[(0,0),(6000,0)],[I('DEPART',(0,0),street='Settlers Way'),I('ARRIVE',(6000,0))]); s.osm=[road(1,'Settlers Way','trunk',[(-500,0),(7000,0)])]+[road(2+i,None,'motorway_link',[(900+1200*i,-30),(950+1200*i,-12),(1150+1200*i,-12),(1200+1200*i,-60)],maxspeed='60') for i in range(4)]
     s.fix(0,0,0,90); s.go((6000,0)); s.tick(3); s.drive([(0,-8),(5500,-8)],80); print('  ',s.ev('currentLimit'),[r['text'] for r in s.said() if 'limit' in r['text']],s.errs); assert s.ev('currentLimit')==120 and not [r for r in s.said() if 'limit 60' in r['text']]; s.close()
+def switch(pw):     # v125: in Settings the switches themselves can be tapped, not only the words beside them
+    s=mk(pw); s.ev(f"(localStorage.setItem('yb-maps-ways-off','1'),localStorage.setItem('yb-maps-log-code','{CODE}'),0)"); s.fix(0,0,0,90); s.ev('showSettings()'); s.tick(1); p=s.pg; W='#waystoggle + .sw'; o=[]
+    p.screenshot(path='/tmp/v125_off.png') if p.locator(W).scroll_into_view_if_needed() is None else 0
+    for tap in (W,W,'#waystoggle',W):
+        p.locator(tap).click(); s.tick(1); o.append((s.ev('waysOn()'),'on' in p.locator(W).get_attribute('class').split(),p.locator(W).get_attribute('aria-label')))
+    p.locator(W).click(); s.tick(1); p.screenshot(path='/tmp/v125_on.png'); print('  ',o,s.errs); assert [x[:2] for x in o]==[(True,True),(False,False),(True,True),(False,False)]
+    for b,panel in (('#keytoggle','#keypanel'),('#mailtoggle','#mailpanel')):
+        if p.locator(panel).count():
+            h=lambda: 'hidden' in (p.locator(panel).get_attribute('class') or '').split(); a=h(); p.locator(b+' + .sw').click(); s.tick(1); c=h(); p.locator(b+' + .sw').click(); s.tick(1); print('  ',b,'opens and closes:',a,c,h()); assert a and not c and h()
+        else: print('   no panel',panel)
+    s.ev('showSettings()'); s.tick(1); s.ev('showSettings()'); s.tick(1); print('   after opening Settings again:',s.ev('waysOn()'),p.locator(W).get_attribute('class')); assert s.ev('waysOn()') and not s.errs; s.close()
 if __name__=='__main__':
     with sync_playwright() as pw:
-        for f in [globals()[x] for x in sys.argv[2:] or ('quick','leave','closed','early','again','why','sign','queue','frozen','resume','slip','pieces','unnamed','named','ramp','lane','ramps')]:
+        for f in [globals()[x] for x in sys.argv[2:] or ('quick','leave','closed','early','again','why','sign','queue','frozen','resume','slip','pieces','unnamed','named','ramp','lane','ramps','switch')]:
             print('==',f.__name__,flush=True)
             try: f(pw)
             except AssertionError as e: print('   FAILED',repr(e)[:200],__import__('traceback').format_exc().splitlines()[-3][:120])
