@@ -1883,7 +1883,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v128', YB_WEB_SEQ = 95;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v129', YB_WEB_SEQ = 96;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     // v125 (29 Dec, "it doesn't allow me to"): only the words beside a switch could be tapped; now the switch too, in every row
     document.querySelectorAll('.settings .srow > .sw').forEach(function (sw) { sw.addEventListener('click', function () { var k = this.parentNode.querySelector('button'); if (k) k.click(); }); });
@@ -3756,7 +3756,7 @@
     if (sayNow) {
       var old = sayNow.kind;
       if (Date.now() >= sayNow.deadline) sayDrop();
-      else if (isTurn && (old === 'turn' || old === 'now' || old === 'dest' || old === 'route')) sayDrop();
+      else if (isTurn && (old === 'turn' || (old === 'now' && kind === 'now') || old === 'dest' || old === 'route')) sayDrop();   // v129: an early call for the next turn waits for a "now" to finish (it cut "Take exit 15 ... now" 4 s in)
       else if (kind === 'now' && (typeof text !== 'function' || text())) {   // v76: a "now" that is no longer true cuts nothing
         // say the interrupted one again afterwards, once: a camera warning always, anything else only if it had barely started
         // (drivelog_18: "Stop reached, Astron Energy" was cut twice and said 3 times)
@@ -5479,7 +5479,20 @@
     dlog('arrived: standing ' + Math.round((Date.now() - parkT) / 1000) + ' s, ' + Math.round(d) + ' m from an entrance');
     return true;
   }
+  // v129: parked at the destination with a pickup still open (not coming, or driven past): the trip never ended
+  var OPEN_STAND_MS = 300000;
+  function parkedPickupOpen() {
+    var via = viaList(), n = via.length, at = standLL || parkLL;
+    if (!steps || !routePts || !toPt || !routeFromGps || routing || !lastDroveLL || !parkLL || !leftDest || !n) return false;
+    if (Date.now() - lastDroveT < OPEN_STAND_MS || Date.now() - parkT < 60000) return false;   // still for a minute now: creeping in a queue is not parked
+    if (distM(parkLL.lat, parkLL.lon, at.lat, at.lon) > 150 || doorDist(at.lat, at.lon, doorsNow()) > END_M) return false;   // moved on since that stop
+    if (via.some(function (s) { return distM(s.pt.lat, s.pt.lng, toPt.lat, toPt.lng) < 150; })) return false;   // a pickup at the destination: waiting there is expected
+    if (routeStartPt && distM(routeStartPt.lat, routeStartPt.lng, toPt.lat, toPt.lng) < 150 && !stops.some(function (s) { return s.done; })) return false;   // round trip, back home before the first pickup
+    endParked('parked at the destination for ' + Math.round((Date.now() - lastDroveT) / 60000) + ' min, ' + n + ' pickup(s) not done');
+    return true;
+  }
   function parkTick() {
+    if (parkedPickupOpen()) return;
     if (!steps || !routePts || !toPt || !routeFromGps || routing || !lastDroveLL || !parkLL || !leftDest || viaList().length) return;
     if (endDue() || parkedByDoor()) { arrivedNow(); return; }   // v127: the phone sends few fixes, or none, while the car stands
     var still = Date.now() - lastDroveT, me = lastLatLng, near = distM(lastDroveLL.lat, lastDroveLL.lon, toPt.lat, toPt.lng);
