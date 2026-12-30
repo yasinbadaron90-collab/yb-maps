@@ -1855,6 +1855,12 @@
       if (!Array.isArray(a)) return null;
       return JSON.stringify(a.filter(function (p) { return p && typeof p === 'object' && typeof p.name === 'string' && p.name && num(p.lat) && num(p.lon); }).map(prims));
     };
+    r['yb-maps-doors'] = function (v) {           // v128: [{n, d: [[lat, lon], ...], no}]
+      var a = parse(v);
+      if (!Array.isArray(a)) return null;
+      return JSON.stringify(a.filter(function (g) { return g && typeof g.n === 'string' && g.n && g.n.length <= 200 && Array.isArray(g.d) && g.d.length && g.d.length <= 4 && g.d.every(function (q) { return Array.isArray(q) && q.length === 2 && num(q[0]) && num(q[1]); }); })
+        .map(function (g) { return g.no ? { n: g.n, d: g.d, no: 1 } : { n: g.n, d: g.d }; }));
+    };
     return r;
   })();
   function importSettings(text) {       // returns {ok, skipped}, or null if the text is not our settings. Every value is checked: a pasted text must not break the app
@@ -1877,7 +1883,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v127', YB_WEB_SEQ = 94;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v128', YB_WEB_SEQ = 95;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     // v125 (29 Dec, "it doesn't allow me to"): only the words beside a switch could be tapped; now the switch too, in every row
     document.querySelectorAll('.settings .srow > .sw').forEach(function (sw) { sw.addEventListener('click', function () { var k = this.parentNode.querySelector('button'); if (k) k.click(); }); });
@@ -2218,7 +2224,7 @@
     function render() {
       list.innerHTML = '';
       var l = getPlaces();
-      if (!l.length) { var e = document.createElement('p'); e.className = 'state'; e.style.cssText = 'font-size:13px;font-weight:400'; e.textContent = 'No saved places yet. Search a place and tap the star, or use the button below.'; list.appendChild(e); return; }
+      if (!l.length) { var e = document.createElement('p'); e.className = 'state'; e.style.cssText = 'font-size:13px;font-weight:400'; e.textContent = 'No saved places yet. Search a place and tap the star, or use the button below.'; list.appendChild(e); doorRows(); return; }
       l.forEach(function (p, i) {
         var row = document.createElement('div'); row.className = 'srow'; if (i) row.style.marginTop = '8px';
         var go1 = document.createElement('button'); go1.type = 'button'; go1.className = 'btn2'; go1.textContent = '⭐ ' + p.name;
@@ -2250,6 +2256,22 @@
           say('Removed “' + p.name + '”.'); render();
         });
         row.appendChild(go1); row.appendChild(ren); row.appendChild(del); list.appendChild(row);
+      });
+      doorRows();
+    }
+    function doorRows() {   // v128: places with more than one entrance, each can be forgotten
+      getDoors().filter(function (g) { return g.d.length > 1; }).forEach(function (g) {
+        var row = document.createElement('div'), tx = document.createElement('p'), del = document.createElement('button'), armed = null, id = JSON.stringify(g.d);
+        row.className = 'srow door-row'; row.style.marginTop = '8px';
+        tx.className = 'state'; tx.style.cssText = 'flex:1;align-self:center;margin:0;min-width:0;overflow-wrap:anywhere'; tx.textContent = '🚪 ' + g.n + ': ' + g.d.length + ' entrances';
+        del.type = 'button'; del.textContent = '✕'; del.setAttribute('aria-label', 'Forget the entrances of ' + g.n);
+        del.addEventListener('click', function () {
+          if (!armed) { del.textContent = 'Sure?'; armed = setTimeout(function () { armed = null; del.textContent = '✕'; }, 4000); return; }
+          clearTimeout(armed);
+          setDoors(getDoors().filter(function (x) { return JSON.stringify(x.d) !== id; }));
+          say('“' + g.n + '” has one entrance again.'); render();
+        });
+        row.appendChild(tx); row.appendChild(del); list.appendChild(row);
       });
     }
     render();
@@ -2632,8 +2654,15 @@
       '<button id="pin-go" type="button">🧭 Go here</button>' +
       (routePts && routePts.length && steps ? '<button id="pin-drop" type="button">🚏 Drop-off here</button>' : '') +
       '<button id="pin-x" type="button" class="btn2" aria-label="Cancel">✕</button></div>';
+    var at = e.latlng, dp = doorPlaceNear(at);
+    if (dp) {   // v128
+      var dr = document.createElement('div'); dr.className = 'srow'; dr.style.marginTop = '8px';
+      dr.innerHTML = '<button id="pin-door" type="button" class="btn2" style="flex:1"></button>';
+      dr.firstChild.textContent = '🚪 Entrance of ' + doorName(dp.n).slice(0, 28);
+      box.appendChild(dr);
+    }
     resultsEl.appendChild(box);
-    var at = e.latlng;
+    if (dp) document.getElementById('pin-door').addEventListener('click', function () { var g = addDoor(dp, dp.n, at); closePin(true); doorSaved(g); });
     document.getElementById('pin-save').addEventListener('click', function () {
       showNamePicker(at.lat, at.lng, '', function () { closePin(true); });
     });
@@ -2829,6 +2858,86 @@
     l.push({ name: name, lat: lat, lon: lon });
     setPlaces(l);
   }
+  // ---------- v128: a place with more than one entrance ----------
+  // 30 Dec, his ask: he stood at the other entrance of a building and the trip led him round the block to the one pin. A place can hold more entrances:
+  // the route goes to the quickest one from where the car is, and any of them is "arrived". On this phone only: [{n: name, d: [[lat, lon], ...], no: 1}],
+  // d[0] = the place's own pin, no = "not an entrance" was answered (do not ask there again).
+  var DOORS_KEY = 'yb-maps-doors', DOOR_SAME_M = 15, DOOR_FAR_M = 150, DOORS_MAX = 4, doorGen = 0, doorCache = null;
+  function getDoors() {
+    try {
+      var l = JSON.parse(localStorage.getItem(DOORS_KEY) || '[]');
+      return Array.isArray(l) ? l.filter(function (g) { return g && typeof g.n === 'string' && Array.isArray(g.d) && g.d.length && g.d.every(function (q) { return Array.isArray(q) && isFinite(q[0]) && isFinite(q[1]) && q[0] != null && q[1] != null; }); }) : [];
+    } catch (e) { return []; }
+  }
+  function setDoors(l) { doorGen++; try { localStorage.setItem(DOORS_KEY, JSON.stringify(l.slice(-60))); return true; } catch (e) { return false; } }
+  function doorName(n) { return String(n || '').split(',')[0].trim(); }
+  // the entry for this pin: one of its entrances, or the same name close by (a search can put the pin a little further on).
+  // Another name matches only on the very same pin (a renamed place): the shop next to an entrance is a place of its own (Odin).
+  function doorGroup(l, pt, name) {
+    var nm = doorName(name).toLowerCase(), best = null, bd = Infinity;
+    if (nm === 'dropped pin') nm = '';
+    l.forEach(function (g) {
+      var same = !!nm && nm === doorName(g.n).toLowerCase();
+      g.d.forEach(function (q) {
+        var d = distM(q[0], q[1], pt.lat, pt.lng);
+        if (d <= (same ? DOOR_FAR_M : nm ? 3 : DOOR_SAME_M) && d < bd) { bd = d; best = g; }
+      });
+    });
+    return best;
+  }
+  function doorsOf(pt, name) {            // every entrance of this destination, the pin itself first
+    var g = doorGroup(getDoors(), pt, name), out = [pt];
+    if (g) g.d.forEach(function (q) { if (out.length < DOORS_MAX && !out.some(function (o) { return distM(o.lat, o.lng, q[0], q[1]) <= DOOR_SAME_M; })) out.push(L.latLng(q[0], q[1])); });
+    return out;
+  }
+  function doorsNow() {                   // of the trip being driven
+    if (!doorCache || doorCache.pt !== toPt || doorCache.gen !== doorGen) doorCache = { pt: toPt, gen: doorGen, l: doorsOf(toPt, toEl.value) };
+    return doorCache.l;
+  }
+  function doorDist(lat, lon, l) { return Math.min.apply(null, l.map(function (o) { return distM(lat, lon, o.lat, o.lng); })); }
+  function addDoor(pt, name, at, no) {    // no: only remember that it is not an entrance
+    var l = getDoors(), g = doorGroup(l, pt, name);
+    if (!g) { g = { n: doorName(name) || 'Place', d: [[pt.lat, pt.lng]] }; l.push(g); }
+    if (no) g.no = 1;
+    else {
+      delete g.no;
+      if (!g.d.some(function (q) { return distM(q[0], q[1], at.lat, at.lng) <= DOOR_SAME_M; })) {
+        if (g.d.length >= DOORS_MAX) g.d.splice(1, 1);
+        g.d.push([Number(at.lat.toFixed(6)), Number(at.lng.toFixed(6))]);
+      }
+    }
+    var ok = setDoors(l);
+    if (!no) dlog('entrances: ' + g.d.length + ' for this place now');
+    return ok ? g : null;
+  }
+  function doorSaved(g) { showNote(g ? '“' + g.n + '” has ' + g.d.length + ' entrances now. Maps takes the quickest one.' : 'Not saved: the phone storage is full.', 5000); }
+  // where the car stands, when it is parked close to the destination but not at a known entrance
+  function doorSpot(pt, name) {
+    if (!pt || !standLL || !lastDroveLL || (lastKmh != null && lastKmh >= 7)) return null;
+    var d = doorDist(standLL.lat, standLL.lon, doorsOf(pt, name)), g = doorGroup(getDoors(), pt, name);
+    return d > 30 && d <= DOOR_FAR_M && !(g && g.no) ? { lat: standLL.lat, lng: standLL.lon } : null;
+  }
+  function offerDoor(pt, name, at) {
+    resultsEl.innerHTML = '';
+    var box = document.createElement('div'), p = document.createElement('p');
+    box.className = 'namer door-ask';
+    p.className = 'state'; p.style.overflowWrap = 'anywhere'; p.textContent = 'Is this another entrance of ' + (doorName(name) || 'this place') + '?';
+    box.appendChild(p);
+    var row = document.createElement('div'); row.className = 'srow';
+    row.innerHTML = '<button id="door-yes" type="button">🚪 Yes, save it</button><button id="door-no" type="button" class="btn2">No</button>';
+    box.appendChild(row); resultsEl.appendChild(box);
+    document.getElementById('door-yes').addEventListener('click', function () { doorSaved(addDoor(pt, name, at)); });
+    document.getElementById('door-no').addEventListener('click', function () { addDoor(pt, name, at, true); resultsEl.innerHTML = ''; });
+  }
+  // the place a dropped pin can be an entrance of: the destination, a saved place or the end of a recent trip, the nearest within 150 m
+  function doorPlaceNear(at) {
+    var c = getPlaces().map(function (p) { return { n: p.name, lat: p.lat, lng: p.lon }; });
+    var tr = readJson(TRIPS_KEY); (Array.isArray(tr) ? tr : []).forEach(function (x) { if (okTrip(x)) c.push({ n: x.to.n, lat: Number(x.to.lat), lng: Number(x.to.lon) }); });
+    if (toPt) c.unshift({ n: toEl.value, lat: toPt.lat, lng: toPt.lng });
+    var best = null, bd = DOOR_FAR_M;
+    c.forEach(function (x) { var d = distM(x.lat, x.lng, at.lat, at.lng); if (d > DOOR_SAME_M && d < bd && doorName(x.n) && doorName(x.n) !== 'Dropped pin') { bd = d; best = x; } });
+    return best;
+  }
   function placeSaved(name) {
     showNote('Saved “' + name + '”. Tap “Where to?” to use it.', 3000);
   }
@@ -2881,7 +2990,9 @@
   // v54: on arrival the route (and its ⭐) is gone, so offer to save the place right here, unless it is already saved
   function offerSaveArrived(pt, name) {
     if (!pt) return;
-    var near = getPlaces().some(function (p) { return distM(p.lat, p.lon, pt.lat, pt.lng) < 60; });
+    var spot = doorSpot(pt, name);
+    if (spot) { offerDoor(pt, name, spot); return; }   // v128
+    var ds = doorsOf(pt, name), near = getPlaces().some(function (p) { return doorDist(p.lat, p.lon, ds) < 60; });
     if (near) return;
     resultsEl.innerHTML = '';
     var box = document.createElement('div');
@@ -4435,6 +4546,32 @@
     });
   }
 
+  // v128: the route to the quickest entrance. Every entrance is asked at the same time; once one answer is in, the others get 3 s more.
+  // A reroute asks only within DOOR_ASK_M of the place, further away the entrance chosen before stays.
+  var DOOR_ASK_M = 3000;
+  function fetchBest(a, b, signal, via, isReroute, hdg) {
+    var ds = isReroute && distM(a.lat, a.lng, b.lat, b.lng) > DOOR_ASK_M ? [b] : doorsOf(b, toEl.value);
+    if (ds.length < 2) return fetchRoutes(a, b, signal, via, isReroute, hdg).then(function (rs) { return { b: b, rs: rs }; });
+    return new Promise(function (resolve, reject) {
+      var got = [], left = ds.length, err = null, timer = null, done = false;
+      function secs(x) { return Math.min.apply(null, x.rs.map(function (q) { return q.duration; })); }
+      function finish() {
+        if (done) return;
+        done = true; clearTimeout(timer);
+        if (!got.length) { reject(err || new Error('no route')); return; }
+        var live = got.filter(function (x) { return x.rs[0].tsec; });       // a time without traffic is not compared with one that has it
+        var l = (live.length ? live : got).sort(function (x, y) { return secs(x) - secs(y) || x.i - y.i; });
+        if (!signal.aborted) dlog('entrances: ' + ds.length + ' asked, ' + got.length + ' answered, number ' + (l[0].i + 1) + ' used' + (l[1] ? ', ' + Math.round(secs(l[1]) - secs(l[0])) + ' s quicker than the next' : ''));
+        resolve(l[0]);
+      }
+      ds.forEach(function (d, i) {
+        fetchRoutes(a, d, signal, via, isReroute, hdg).then(function (rs) { if (rs && rs.length) got.push({ i: i, b: d, rs: rs }); }, function (e) { err = err || e; }).then(function () {
+          if (--left === 0) finish(); else if (got.length && !timer) timer = setTimeout(finish, 3000);
+        });
+      });
+    });
+  }
+
   function flash(text, isError, ms) {
     setStatus(text, isError);
     setTimeout(function () { if (statusEl.textContent === text) setStatus(''); }, ms || 6000);
@@ -4614,7 +4751,7 @@
     var viaS = viaList();
     var via = viaS.map(function (s) { return s.pt; });
     if (!isReroute) { viaS.forEach(function (s) { s.closest = null; }); stopWait = null; stopRerouteDue = false; }   // v69: per trip, kept across reroutes
-    if (!isReroute && !via.length && distM(a.lat, a.lng, b.lat, b.lng) < 40) {
+    if (!isReroute && !via.length && doorDist(a.lat, a.lng, doorsOf(b, toEl.value)) < 40) {
       flash('You are already here');
       return;
     }
@@ -4623,11 +4760,13 @@
     routeCtl = ctl;
     if (!isReroute) setStatus('Finding route…');
     var hdg = isReroute ? headingNow() : null;
-    fetchRoutes(a, b, ctl.signal, via, isReroute, hdg)
-      .then(function (routes) {
+    fetchBest(a, b, ctl.signal, via, isReroute, hdg)
+      .then(function (got) {
+        var routes = got.rs;
         if (ctl.signal.aborted) { ybd('route answer dropped (cancelled)'); return; }
         failSaid = false;
         ybd('route answer in, applying');
+        if (got.b !== b && toPt === b) { toPt = got.b; b = got.b; }   // v128: another entrance is quicker
         showRoutes(routes, a, b, isReroute ? 'reroute' : 'new', 0, viaS);
         ybd('route applied');
         // the car has turned again since we asked: this route was made for the old direction
@@ -4894,6 +5033,7 @@
       stops: stops.slice(), fromGps: routeFromGps, viaS: routeViaS, leftDest: leftDest, startPt: routeStartPt,
       opts: routeOpts, sel: routeSel, idx: routeIdx, frac: tripFrac, steps: steps, stepIdx: stepIdx, said: said
     } : null;
+    var dPt = steps && routeFromGps && leftDest && !viaList().length ? toPt : null, dNm = toEl.value, dAt = dPt && Date.now() - parkT > 20000 ? doorSpot(dPt, dNm) : null;   // v128: closed by hand, parked close to the place
     cancelRouting();
     endSearch();
     setStatus(gpsStatus ? statusEl.textContent : '');
@@ -4903,6 +5043,7 @@
     toPt = null; toEl.value = '';
     fromPt = null; fromEl.value = MY_LOC;
     dropUndo();
+    if (dAt) offerDoor(dPt, dNm, dAt);
     if (keep) {
       undoData = keep;
       undoEl.classList.remove('hidden');
@@ -5242,10 +5383,12 @@
       }
     }
     // arrived: not while stops are still to do (unless nav is already on the final leg)
-    if (distM(lat, lon, toPt.lat, toPt.lng) > 100 || (routeStartPt && distM(lat, lon, routeStartPt.lat, routeStartPt.lng) > 150)) leftDest = true;
+    var door = doorDist(lat, lon, doorsNow());   // v128: the nearest entrance
+    if (door > 100 || (routeStartPt && distM(lat, lon, routeStartPt.lat, routeStartPt.lng) > 150)) leftDest = true;
     var onFinal = (leftDest || !routeViaS.length) && (!viaList().length || !steps || (steps[stepIdx] && steps[stepIdx].type === 'arrive'));
     var stood = stoodAtEnd(lat, lon, coords);   // v127
-    if (onFinal && (stood || distM(lat, lon, toPt.lat, toPt.lng) < 30)) { arrivedNow(); return; }
+    if (onFinal && (stood || distM(lat, lon, toPt.lat, toPt.lng) < 30 || (door < 30 && lastKmh != null && lastKmh < 15) || parkedByDoor())) {   // v128: another entrance only when slow, not driving past it
+      arrivedNow(); return; }
     if (!routeFromGps) return; // custom start: no rerouting
     updateProgress(lat, lon);
     noteKept(lat, lon);
@@ -5306,11 +5449,12 @@
   // v117 (26 Dec 09:21, Century City): GPS died in the parking garage, "arrived" (within 30 m) never came, and the trip stayed on for
   // hours: GPS service running, turns still waiting. Parked within PARK_M of the destination with no stops left and not
   // driving for PARK_MS now ends the trip.
-  var PARK_M = 250, PARK_MS = 240000, PARK_MOVE_M = 40, PARK_LEFT_M = 400, lastDroveLL = null, lastDroveT = 0, lastSeenKmh = 0, parkLL = null, parkT = 0;
+  var PARK_M = 250, PARK_MS = 240000, PARK_MOVE_M = 40, PARK_LEFT_M = 400, lastDroveLL = null, lastDroveT = 0, lastSeenKmh = 0, parkLL = null, parkT = 0, standLL = null;
   function noteDrove(lat, lon, kmh, acc) {
     if (acc > 50) return;
     if (kmh != null) { lastSeenKmh = kmh; noteWheels(kmh); }
     if (kmh != null && kmh >= 10) { lastDroveLL = { lat: lat, lon: lon }; lastDroveT = Date.now(); if (steps && routeFromGps) noteTrip(); }
+    if (kmh != null) { if (kmh >= 7) standLL = null; else if (kmh < 3 && (!standLL || (Date.now() - lastDroveT < 60000 && distM(standLL.lat, standLL.lon, lat, lon) > 15))) standLL = { lat: lat, lon: lon }; }   // v128: where the car stopped (also after creeping on into a parking); walking off later does not move it
     // the place the car has stood: any 40 m of movement (a slow queue too) starts the wait again
     if (!parkLL || distM(parkLL.lat, parkLL.lon, lat, lon) > PARK_MOVE_M) { parkLL = { lat: lat, lon: lon }; parkT = Date.now(); }
   }
@@ -5326,9 +5470,18 @@
     offerSaveArrived(pt, nm);
     speak('Trip ended');
   }
+  // v128: standing DOOR_STAND_MS close to an entrance is arrived, also when the route still wants to go round the corner (30 Dec: parked at the other side)
+  var DOOR_STAND_MS = 75000;
+  function parkedByDoor() {
+    if (!steps || !routePts || !toPt || !routeFromGps || !lastDroveLL || !parkLL || !leftDest || viaList().length || (lastKmh != null && lastKmh >= 5) || lastSeenKmh >= 5 || Date.now() - parkT < DOOR_STAND_MS) return false;
+    var d = doorDist(parkLL.lat, parkLL.lon, doorsNow()), car = carOnRoute(parkLL.lat, parkLL.lon);
+    if (d > END_M || !car || routeCum[routeCum.length - 1] - car.along > PARK_LEFT_M) return false;
+    dlog('arrived: standing ' + Math.round((Date.now() - parkT) / 1000) + ' s, ' + Math.round(d) + ' m from an entrance');
+    return true;
+  }
   function parkTick() {
     if (!steps || !routePts || !toPt || !routeFromGps || routing || !lastDroveLL || !parkLL || !leftDest || viaList().length) return;
-    if (endDue()) { arrivedNow(); return; }   // v127: the phone sends few fixes, or none, while the car stands
+    if (endDue() || parkedByDoor()) { arrivedNow(); return; }   // v127: the phone sends few fixes, or none, while the car stands
     var still = Date.now() - lastDroveT, me = lastLatLng, near = distM(lastDroveLL.lat, lastDroveLL.lon, toPt.lat, toPt.lng);
     if (near <= 1000 && still > 300000 && me) {        // parked further off and walked away, or no GPS since (garage)
       var c0 = carOnRoute(me.lat, me.lng);

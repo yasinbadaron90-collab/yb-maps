@@ -60,6 +60,7 @@ Every one of these sees the phone's position when it is used. Public servers hav
 |---|---|
 | `yb-maps-tomtom-key` | Yasin's TomTom key. Never in the repo, never in chat |
 | `yb-maps-places` | Saved places |
+| `yb-maps-doors` | Places with more than one entrance (v128): `[{n, d: [[lat, lon], ...], no}]` |
 | `yb-maps-cams` | Cached speed-camera list |
 | `yb-maps-roads` | Roads (and cameras) within 60 m of recent routes, for the speed limit with no server (v68); a cache, not copied by Move settings |
 | `yb-maps-muted` | Voice on or off |
@@ -442,3 +443,13 @@ Logging only, no behaviour change. New lines (never coordinates): `trip:` every 
 - Test: `tools/drive-sim/past.py`.
 - Known: when the app is restarted within about 70 m of the destination the new rule does not work (it has to have been further away first).
 - Odin: PASS after two rounds, simulator only. NOT tried on a phone, with the screen off, or with the real TomTom service. Last good commit before it on `android-ota`: 66c9816 (v126).
+
+## v128: a place can have more than one entrance (Android OTA tree only, OTA seq 95, 30 Dec 2026, Yasin's ask)
+- He parked at the other entrance of a building; the route went on to the one pin round the corner and the trip did not end. v127 does not cover that: a turn was still ahead.
+- `yb-maps-doors` (this phone only, part of Copy settings): `[{n, d: [[lat, lon], ...], no}]`, at most 4 points a place. `doorsOf(pt, name)` finds the entry by the same name within 150 m, or under another name only on the very same pin (3 m; a pin without a name: 15 m), so the shop next to an entrance is a place of its own. Cost: the same place under another name with another pin has only that pin.
+- `fetchBest`: the route to every entrance is asked at the same time and the quickest is used (`toPt` moves to it). After the first answer the others get 3 s. One with live traffic wins from one without. A reroute asks for all of them only within 3 km. Cost: one TomTom request more per extra entrance. A place with one entrance works as before.
+- Arrived: also within 30 m of another entrance when slower than 15 km/h, and (`parkedByDoor`, every place) standing 75 s within 60 m of an entrance with under 400 m of route left, also with a turn still ahead, when the last good speed was under 5 km/h. Cost: standing over 75 s at a robot that close to the destination ends the trip.
+- Adding one: parked 30 to 150 m from the pin when the trip ends (or is closed with the X after standing 20 s), the card "Is this another entrance of ...?" shows; No is remembered for that place. It saves where the car first stood still (`standLL`; creeping on within a minute of driving moves it along), not where he walked to. Known: after creeping in a queue for over a minute, or one wrong GPS speed while he walks, the spot can be some tens of metres off. Or press and hold the map within 150 m of the destination, a saved place or the end of a recent trip: "Entrance of ...". Bookmarks lists the places with more entrances, the cross forgets them.
+- Pickups on the way still have one pin. The quicker-route check keeps the entrance chosen. Log lines start with "entrances:".
+- Test: `tools/drive-sim/doors.py`.
+- Odin: PASS after four rounds, simulator only. NOT tried on a phone, with the screen off, with the real TomTom service, with the offline map asked twice, or with several stops and two entrances. Last good commit before it on `android-ota`: 4f20f9e (v127).
