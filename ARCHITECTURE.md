@@ -453,3 +453,11 @@ Logging only, no behaviour change. New lines (never coordinates): `trip:` every 
 - Pickups on the way still have one pin. The quicker-route check keeps the entrance chosen. Log lines start with "entrances:".
 - Test: `tools/drive-sim/doors.py`.
 - Odin: PASS after four rounds, simulator only. NOT tried on a phone, with the screen off, with the real TomTom service, with the offline map asked twice, or with several stops and two entrances. Last good commit before it on `android-ota`: 4f20f9e (v127).
+
+## v129: a pickup still open no longer keeps the trip on at the destination (Android OTA tree only, OTA seq 96, 30 Dec 2026)
+- `parkedPickupOpen` (from `parkTick`): no speed of 10 km/h or more for 5 min, under 40 m of movement in the last minute, the spot the car stopped within `END_M` (60 m) of an entrance and within 150 m of where the phone is, ends the trip with the open pickups.
+- Not applied: a pickup within 150 m of the destination; a round trip (start within 150 m of the destination) before any pickup is done.
+- An early call for the next turn no longer cuts a spoken "now"; a "now" still cuts an early call.
+- Known limits: waiting 5+ min at the destination for someone whose pin is over 150 m away also ends the trip; a round trip with no pickup done can stay on.
+- Test: `tools/drive-sim/open.py`.
+- Odin: PASS after one FIX round, simulator only. NOT tried on a phone. Last good commit before it on `android-ota`: 5b104a1 (v128).
