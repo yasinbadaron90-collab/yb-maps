@@ -309,7 +309,36 @@
   function dlog(t) { try { if (typeof ybd === 'function') ybd(t); } catch (e) {} }
   // v116 "full story" log helpers: words for a route step, and a step's metres along the route (null when unknown)
   function stepWords(x) { return x ? String(x.type || '?') + (x.modifier ? ' ' + x.modifier : '') + (x.name ? ' "' + x.name + '"' : '') : 'none'; }
-  function stepAlong(x) { if (!x || x.lat == null || !routePts) return null; if (x.alGen !== routeGen) { var q = projectOn(routePts, routeCum, x.lat, x.lon, 0, 0); x.alGen = routeGen; x.al = q && q.off < 80 ? q.along : null; } return x.al; }
+  function stepAlong(x) {
+    if (!x || x.lat == null || !routePts) return null;
+    if (x.alGen !== routeGen) {
+      if (steps && steps.indexOf(x) >= 0) alongSteps();
+      else { var q = projectOn(routePts, routeCum, x.lat, x.lon, 0, 0); x.alGen = routeGen; x.al = q && q.off < 80 ? q.along : null; }
+    }
+    return x.al;
+  }
+  // v130 (30 Dec 16:19, a pickup in a side street, the same corners on the way in and out): every step was looked up on the whole route, so a
+  // turn of the way out got the metres of the way in (-592 m). Now in route order: each step from the one before it onwards.
+  function alongSteps() {
+    var at = 0, m = 0;
+    steps.forEach(function (s) {
+      s.alGen = routeGen; s.al = null;
+      if (s.lat == null) return;
+      var q = null;
+      [2, 8].forEach(function (near) {                             // the first place where the line runs through the step's own point (2 m), else just beside it
+        for (var i = at; i < routePts.length - 1 && !(q && q.done); i++) {
+          var c = projectOn([routePts[i], routePts[i + 1]], [routeCum[i], routeCum[i + 1]], s.lat, s.lon, 0, 0);
+          if (c.along < m - 1) continue;                           // still before the last step, on the same piece
+          if (c.off <= near && (!q || c.off < q.off)) { q = c; q.seg = i; }
+          else if (q) break;
+        }
+        if (q) q.done = true;
+      });
+      if (!q) { q = projectOn(routePts, routeCum, s.lat, s.lon, at, 300); if (q && (q.off >= 80 || q.along < m - 1)) q = null; }   // its point lies beside the line
+      if (!q) return;
+      s.al = q.along; at = q.seg; m = q.along;
+    });
+  }
   function overpass(q, perServerMs) {
     if (Date.now() < ovDownUntil) return Promise.reject(new Error('OSM data servers busy'));
     var now = Date.now(), order = [], late = [];
@@ -544,6 +573,7 @@
       }
     }
     if (!guess) noteRealLimit(roadName, val, lat, lon);   // v110
+    if (/_link$/.test(hw) && val === currentLimit && val >= 100 && (!curWay || curWay.id !== best.id)) dlog('ramp under the car keeps ' + val + ' [' + limSrc + '] (id ' + best.id + ')');   // v130, log only (30 Dec 07:15: 120 for 44 s after an exit)
     if (currentLimit == null || (val === currentLimit && guess === limitGuess)) { limitPend = val; limitPendN = 0; limitPendAt = Date.now(); limitGuess = guess; curWay = cand; showLimit(val, guess); return; }
     // a different value must win two fixes in a row before the sign changes (no flicker at junctions)
     // v111 (drive log 24 Dec: 60/80/60/80 within 3-10 s on Robert Sobukwe Road): the new number must also have held for a few
@@ -1116,7 +1146,7 @@
     var nm = s.input.value.trim();
     flash('Stop reached' + (nm ? ': ' + nm : ''), false, 4000);
     stopSaidAt = Date.now();
-    if (steps) speak('Stop reached' + (nm ? ', ' + nm : ''));
+    if (steps) speak('Stop reached' + (nm ? ', ' + nm : ''), 'stop');   // v130: before the early call of the next turn (30 Dec: said 4 s after it)
   }
 
   function shortName(r) {
@@ -1883,7 +1913,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v129', YB_WEB_SEQ = 96;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v130', YB_WEB_SEQ = 97;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     // v125 (29 Dec, "it doesn't allow me to"): only the words beside a switch could be tapped; now the switch too, in every row
     document.querySelectorAll('.settings .srow > .sw').forEach(function (sw) { sw.addEventListener('click', function () { var k = this.parentNode.querySelector('button'); if (k) k.click(); }); });
@@ -3176,6 +3206,7 @@
     stops.push(s);
     renumberStops();
     s.input.addEventListener('input', function () {
+      if (s.pt && steps) dlog('pickup box changed during the trip: that pickup is off until a place is picked, pickups to do ' + (viaList().length - (s.done ? 0 : 1)));   // v130, log only
       s.pt = null; s.done = false; endSearch(); dropUndo();
       // v114: typing in a stop box shows matching saved places at once (Father, Home...) and online suggestions, like the destination box
       stopTyping = s; clearTimeout(liveTimer); liveLast = '';
@@ -3443,6 +3474,7 @@
     }
     if (!toText) { toEl.focus(); flash('Choose a destination first: type a place, or pick a saved one.', false, 4000); return; }
     if (!toPt) { var gtxt = toText; search(toText, pickTo); if (!googleLink(gtxt) && !splitAreaQuery(gtxt)) goAutoText = gtxt; return; }
+    if (steps) dlog('go tapped or place picked during the trip, pickups to do ' + viaList().length);   // v130, log only (30 Dec 17:13: a pickup came in without a new route)
     var start = fromPt || curFix() || roughStart();
     if (!start) { goWhenGps(++tripTok, 60); return; }   // v117: Go before the first fix starts by itself when GPS arrives
     routeFromGps = !fromPt;
@@ -3532,7 +3564,7 @@
       if (/^traffic: 0 stretches/.test(t)) return;
       if (/^rough position/.test(t)) { if (rough) return; rough = true; } else rough = false;      // GPS weak: the first line of each stretch
       if (/^say ended/.test(t)) { open = -1; return; }
-      if ((x = /^say (now|turn|cam|info|start|dest|route): ([\s\S]*) \| hidden=(\w+) age=(\d+)ms$/.exec(t))) {
+      if ((x = /^say (now|turn|cam|info|start|stop|dest|route): ([\s\S]*) \| hidden=(\w+) age=(\d+)ms$/.exec(t))) {
         if (open >= 0 && out[open]) out[open] += ' [CUT]';
         t = '"' + x[2] + '"' + (x[3] === 'true' ? ' (screen off)' : '') + (+x[4] > 2000 ? ' late ' + Math.round(x[4] / 1000) + 's' : '');
         open = -2;
@@ -3740,9 +3772,9 @@
     var w = SAY_WAIT_MS[kind];
     return document.hidden && (kind === 'turn' || kind === 'now' || kind === 'dest') ? w * 3 : w;
   }
-  var SAY_RANK = { now: 4, start: 3.5, turn: 3, dest: 3, cam: 2, info: 1, route: 0 };   // v86: 'start' = "Route set, about N minutes", said before the first turn
+  var SAY_RANK = { now: 4, start: 3.5, stop: 3.2, turn: 3, dest: 3, cam: 2, info: 1, route: 0 };   // v86: 'start' = "Route set, about N minutes", said before the first turn
   // longest wait. A camera warning has none: its function checks the camera is still ahead
-  var SAY_WAIT_MS = { now: 10000, start: 6000, turn: 10000, dest: 10000, cam: Infinity, info: 15000, route: 15000 };
+  var SAY_WAIT_MS = { now: 10000, start: 6000, turn: 10000, dest: 10000, cam: Infinity, stop: 15000, info: 15000, route: 15000 };
   var sayQueue = [], sayNow = null;
   function speak(text, kind, maxWait, noAgain) {   // maxWait: say it only if it can start within this many ms, else skip (it is on screen anyway)
     if (muted || !('speechSynthesis' in window)) return;
@@ -3843,7 +3875,7 @@
     muted = !muted;
     muteEl.innerHTML = muted ? YB_ICO_VOLOFF : YB_ICO_VOLON;
     try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch (e) {}
-    if (muted) { sayAgain(); hush(); }
+    if (muted) { dlog('voice off (button)'); sayAgain(); hush(); }   // v130: the log only had "Voice on"
     else { unlockSpeech(); speak('Voice on', 'info', undefined, true); }   // v112: if a turn cuts it, it is not said again 5 s later (24 Dec 12:56)
   });
 
@@ -4144,14 +4176,14 @@
   }
   // A turn message may have to wait, so it is checked (and its distance worked out) when spoken
   function sayStep(st, when, phrase) {
-    var mine = said;
+    var mine = said, t0 = Date.now();
     speak(function () {
       if (!steps || steps[stepIdx] !== st) return null;      // already past it, or the route changed
       if (st.type === 'stop' && st.ref && st.ref.done) return null;   // v72: the stop was already counted reached (within 50 m): no "Stop at X now" after "Stop reached"
       if (when !== 'far') return phrase;
       var d = roadLeft(st, lastLatLng.lat, lastLatLng.lng, distM(lastLatLng.lat, lastLatLng.lng, st.lat, st.lon));
       if (d >= 100) mine.at = Date.now();
-      if (d < 100) return null;                              // too close now: the "now" message covers it
+      if (d < 100 || (Date.now() - t0 > 1500 && d < Math.max(100, Math.min(170, (lastKmh || 0) / 3.6 * 5)) + (lastKmh || 0) / 3.6 * 4)) return null;   // too close now: the "now" message covers it (v130: after a wait, also when "now" would cut it at once)
       return 'In ' + spokenDist(d) + ', ' + phrase.charAt(0).toLowerCase() + phrase.slice(1);
     }, when === 'near' ? 'now' : when === 'ahead' ? 'dest' : 'turn');   // 'dest' waits: it never cuts a turn
   }
@@ -4760,13 +4792,15 @@
     routeCtl = ctl;
     if (!isReroute) setStatus('Finding route…');
     var hdg = isReroute ? headingNow() : null;
-    fetchBest(a, b, ctl.signal, via, isReroute, hdg)
+    var lead = isReroute && hdg != null ? leadIn(a, hdg, via[0] || b) : null;
+    (lead ? fetchBest(lead.at, b, ctl.signal, via, isReroute, lead.hdg).then(function (got) { return addLead(got, lead) || fetchBest(a, b, ctl.signal, via, isReroute, hdg); })
+          : fetchBest(a, b, ctl.signal, via, isReroute, hdg))
       .then(function (got) {
         var routes = got.rs;
         if (ctl.signal.aborted) { ybd('route answer dropped (cancelled)'); return; }
         failSaid = false;
         ybd('route answer in, applying');
-        if (got.b !== b && toPt === b) { toPt = got.b; b = got.b; }   // v128: another entrance is quicker
+        if (got.b !== b && toPt === b) { if (passedTo === toPt) passedTo = got.b; toPt = got.b; b = got.b; }   // v128: another entrance is quicker
         showRoutes(routes, a, b, isReroute ? 'reroute' : 'new', 0, viaS);
         ybd('route applied');
         // the car has turned again since we asked: this route was made for the old direction
@@ -4783,6 +4817,70 @@
         flash((isReroute ? 'Reroute failed: ' : 'No route: ') + ((err && err.message) || 'unknown'), true, 7000);
       })
       .then(function () { if (routeCtl === ctl) { routing = false; routeCtl = null; } });
+  }
+
+  // v130 (30 Dec 16:31 and 17:04, driving straight on past side streets): new routes started with a turn 13 to 24 m ahead, too late to take, and the
+  // call after it was already said. A reroute is now asked from the place on his own road where he will be in about 3.5 s (35 to 60 m on).
+  // Only when that road is known to go on under the same name; else from the car, as before.
+  var LEAD_S = 3.5, LEAD_MIN_M = 35, LEAD_MAX_M = 60;
+  function leadIn(a, hdg, next) {
+    var v = (lastKmh || 0) / 3.6;
+    if (v < 5 || lastAccM > OTHER_ACC_M || distM(a.lat, a.lng, next.lat, next.lng) < 250) return null;
+    var ways = roadsHere(a.lat, a.lng) || [].concat.apply(limitCache ? limitCache.ways : [], corridors.slice(0, 1).map(function (c) { return c.ways; }));   // just off the old route neither list counts as fresh, but his own road is still in them (Odin)
+    var p = { lat: a.lat, lon: a.lng }, m = Math.max(LEAD_MIN_M, Math.min(LEAD_MAX_M, v * LEAD_S));
+    var w = null, bd = OTHER_WAY_M, seg = 0, fwd = true;
+    ways.forEach(function (x) {
+      if (!nearBB(x, a.lat, a.lng, OTHER_WAY_M)) return;
+      for (var i = 0; i < x.geometry.length - 1; i++) {
+        var d = distToSegM(p, x.geometry[i], x.geometry[i + 1]);
+        if (d >= bd) continue;
+        var bb = gBrg(x.geometry[i], x.geometry[i + 1]), f = angDiff(bb, hdg) <= 30;
+        if (!f && angDiff(bb + 180, hdg) > 30) continue;
+        w = x; bd = d; seg = i; fwd = f;
+      }
+    });
+    if (!w) return null;
+    var l = lineOf(w.geometry.map(function (g) { return [g.lon, g.lat]; })), q = projectOn(l.pts, l.cum, a.lat, a.lng, seg, 1);
+    var pts = [q.pt], left = m, i = fwd ? q.seg + 1 : q.seg, used = [w.id], dir = hdg;
+    for (var guard = 0; guard < 60; guard++) {
+      var g = w.geometry[i], from = pts[pts.length - 1];
+      if (!g) {                            // the end of this piece: on along the same road, not round a corner
+        var nx = null, end = from;
+        ways.forEach(function (x) {
+          if (nx || used.indexOf(x.id) >= 0 || x.geometry.length < 2 || !w.tags.name || x.tags.name !== w.tags.name) return;
+          var n = x.geometry.length - 1, s0 = distM(end.lat, end.lon, x.geometry[0].lat, x.geometry[0].lon) < 3, s1 = distM(end.lat, end.lon, x.geometry[n].lat, x.geometry[n].lon) < 3;
+          if (s0 && angDiff(gBrg(x.geometry[0], x.geometry[1]), dir) <= 35) nx = { w: x, fwd: true };
+          else if (s1 && angDiff(gBrg(x.geometry[n], x.geometry[n - 1]), dir) <= 35) nx = { w: x, fwd: false };
+        });
+        if (!nx) return null;
+        w = nx.w; fwd = nx.fwd; used.push(w.id); i = fwd ? 1 : w.geometry.length - 2;
+        continue;
+      }
+      var d = distM(from.lat, from.lon, g.lat, g.lon);
+      if (d > 0.5) {
+        dir = gBrg(from, g);
+        if (angDiff(dir, hdg) > 60) return null;                   // a sharp bend: where he will be is not sure
+        var t = Math.min(1, left / d);
+        pts.push({ lat: from.lat + (g.lat - from.lat) * t, lon: from.lon + (g.lon - from.lon) * t });
+        left -= d * t;
+        if (left <= 0.5) { var e = pts[pts.length - 1]; return { at: L.latLng(e.lat, e.lon), hdg: Math.round(dir) % 360, pts: pts, m: m, v: v }; }
+      }
+      i += fwd ? 1 : -1;
+    }
+    return null;
+  }
+  function gBrg(g0, g1) { return (bearing({ lat: g0.lat, lng: g0.lon }, { lat: g1.lat, lng: g1.lon }) + 360) % 360; }
+  // the road up to that place is put in front of the answer, so the line starts at the car. null = the answer starts somewhere else: not used
+  function addLead(got, lead) {
+    if (got.rs.some(function (rt) { var c = rt.geometry.coordinates[0]; return !c || distM(c[1], c[0], lead.at.lat, lead.at.lng) > 20; })) { dlog('reroute asked ' + Math.round(lead.m) + ' m ahead: the answer starts elsewhere, asked again from the car'); return null; }
+    var head = lead.pts.slice(0, -1).map(function (p) { return [p.lon, p.lat]; }), k = head.length;
+    got.rs.forEach(function (rt) {
+      rt.geometry.coordinates = head.concat(rt.geometry.coordinates);
+      (rt.tsec || []).forEach(function (x) { x.s += k; x.e += k; });
+      rt.distance += lead.m; rt.duration += lead.m / lead.v;
+    });
+    dlog('reroute asked ' + Math.round(lead.m) + ' m ahead on his own road');
+    return got;
   }
 
   // ---------- Quicker route while driving (TomTom routes only) ----------
@@ -4830,7 +4928,19 @@
     return { pts: pts, cum: cum };
   }
   function updProgAlong(lat, lon) { var c = routePts ? carOnRoute(lat, lon) : null; return c ? c.along : 0; }
-  function carOnRoute(lat, lon) { return projectOn(routePts, routeCum, lat, lon, routeIdx - 2, 300); }
+  function carOnRoute(lat, lon) {
+    var q = projectOn(routePts, routeCum, lat, lon, routeIdx - 2, 300);
+    if (!q || lastKmh == null || lastKmh < 10 || segDiff(q.seg) <= 120) return q;
+    // v130: the piece found here runs against the car: a street the route drives in and out again. The other pass, close by, that runs his way is meant
+    var best = null, k = Math.max(0, routeIdx - 2);
+    for (var i = k; i < routePts.length - 1 && routeCum[i] - Math.max(q.along, routeCum[routeIdx]) <= 300; i++) {
+      if (segDiff(i) > 60) continue;
+      var c = projectOn([routePts[i], routePts[i + 1]], [routeCum[i], routeCum[i + 1]], lat, lon, 0, 0);
+      if (c.off <= q.off + 15 && (!best || c.off < best.off)) { best = c; best.seg = i; }
+    }
+    return best || q;
+  }
+  function segDiff(i) { var a = routePts[i], b = routePts[i + 1]; return angDiff(bearing({ lat: a.lat, lng: a.lon }, { lat: b.lat, lng: b.lon }), heading); }   // degrees between the car and this piece of the route
   // how far ahead (or closer) a change must be for the driver to have time: 400 m, or 20 s at this speed
   function clearM() { return Math.max(TURN_CLEAR_M, (lastKmh || 0) / 3.6 * 20); }
   function nearTurn(lat, lon) {
@@ -5052,6 +5162,7 @@
   });
 
   // km and time left shrink as we drive (nearest point ahead of where we last were)
+  var progGen = -1, progAl = 0;
   function updateProgress(lat, lon) {
     if (!routePts || !routeCum || routePts.length < 2) return;
     var best = -1, bestD = Infinity;
@@ -5069,12 +5180,19 @@
     var lo = routeIdx;
     while (lo > 0 && (lo > routeIdx - 2 || routeCum[routeIdx] - routeCum[lo] < 150)) lo--;
     if (bestD > 40) scan(lo, routeIdx - 1);
+    // v130 (30 Dec 16:37, a long straight driven in and later out again): only the route's points were measured. On a straight without points the
+    // car was over 80 m from all of them while it was on the line, was taken for the way home ("11.5 km into the route") and rerouted twice.
+    // Also when a point of the way home happens to lie close by (Odin: pickup 40 m into a side street).
+    var onLine = carOnRoute(lat, lon), here = null;   // here: metres along the line, for km and time left
+    // Never back to the way in once he is on the way home (progAl: the furthest place on this route).
+    if (progGen !== routeGen) { progGen = routeGen; progAl = 0; }
+    if (onLine && onLine.off <= 60 && (bestD > 80 || onLine.along > progAl - 30)) { best = onLine.seg; bestD = onLine.off; here = onLine.along; progAl = Math.max(progAl, onLine.along); }
     if (bestD > 80) scan(0, routePts.length - 1, true);       // after a GPS gap: look at the whole route
     if (best < 0 || bestD > 200) return;          // off the route: a reroute will reset this
     routeIdx = best;
     if (routeIdx - lastTrimIdx >= 3 || routeIdx < lastTrimIdx) trimRouteLine();
     var total = routeCum[routeCum.length - 1];
-    var frac = total > 0 ? (total - routeCum[best]) / total : 0;
+    var frac = total > 0 ? (total - (here == null ? routeCum[best] : here)) / total : 0;
     if (Math.abs(frac - tripFrac) < 0.0005 && Date.now() - tripTick < 20000) return;
     tripFrac = frac;
     tripTick = Date.now();
@@ -5387,7 +5505,10 @@
     if (door > 100 || (routeStartPt && distM(lat, lon, routeStartPt.lat, routeStartPt.lng) > 150)) leftDest = true;
     var onFinal = (leftDest || !routeViaS.length) && (!viaList().length || !steps || (steps[stepIdx] && steps[stepIdx].type === 'arrive'));
     var stood = stoodAtEnd(lat, lon, coords);   // v127
-    if (onFinal && (stood || distM(lat, lon, toPt.lat, toPt.lng) < 30 || (door < 30 && lastKmh != null && lastKmh < 15) || parkedByDoor())) {   // v128: another entrance only when slow, not driving past it
+    // v130: passing the destination on the other side of the road, with a U-turn (or a block) still to drive, is not arrived. Slowing down there is.
+    var pc = lastKmh != null && lastKmh >= 15 && distM(lat, lon, toPt.lat, toPt.lng) < 30 ? carOnRoute(lat, lon) : null, passing = !!pc && pc.off <= 20 && routeCum[routeCum.length - 1] - pc.along > 150;
+    if (passing && onFinal) passedTo = toPt;   // parked opposite after all: parkedByDoor ends the trip, however far the U-turn is
+    if (onFinal && (stood || (distM(lat, lon, toPt.lat, toPt.lng) < 30 && !passing) || (door < 30 && lastKmh != null && lastKmh < 15) || parkedByDoor())) {   // v128: another entrance only when slow, not driving past it
       arrivedNow(); return; }
     if (!routeFromGps) return; // custom start: no rerouting
     updateProgress(lat, lon);
@@ -5471,11 +5592,11 @@
     speak('Trip ended');
   }
   // v128: standing DOOR_STAND_MS close to an entrance is arrived, also when the route still wants to go round the corner (30 Dec: parked at the other side)
-  var DOOR_STAND_MS = 75000;
+  var DOOR_STAND_MS = 75000, passedTo = null;
   function parkedByDoor() {
     if (!steps || !routePts || !toPt || !routeFromGps || !lastDroveLL || !parkLL || !leftDest || viaList().length || (lastKmh != null && lastKmh >= 5) || lastSeenKmh >= 5 || Date.now() - parkT < DOOR_STAND_MS) return false;
     var d = doorDist(parkLL.lat, parkLL.lon, doorsNow()), car = carOnRoute(parkLL.lat, parkLL.lon);
-    if (d > END_M || !car || routeCum[routeCum.length - 1] - car.along > PARK_LEFT_M) return false;
+    if (d > END_M || !car || (passedTo !== toPt && routeCum[routeCum.length - 1] - car.along > PARK_LEFT_M)) return false;
     dlog('arrived: standing ' + Math.round((Date.now() - parkT) / 1000) + ' s, ' + Math.round(d) + ' m from an entrance');
     return true;
   }
