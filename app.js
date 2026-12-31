@@ -452,7 +452,7 @@
   }
 
   var limitCache = null;           // {lat, lon, ways}
-  var limitFails = 0, limitPend = undefined, limitPendN = 0, limitGuess = false, limitPendAt = 0, limitPendWay = null, limitPendSide = false, limitLastT = 0, linkMs = 0;   // v111: limitPendAt = when the pending value first showed up
+  var limitFails = 0, limitPend = undefined, limitPendN = 0, limitGuess = false, limitPendAt = 0, limitPendWay = null, limitPendSide = false, limitLastT = 0, linkMs = 0, rampOff = false;   // v111: limitPendAt = when the pending value first showed up
   var ROAD_RE = '^(' + Object.keys(DRIVABLE).join('|') + ')$';
   // moving = true: ignore roads running across our heading (side streets, junction crossings)
   // The number for a road: maxspeed, else the direction-specific one, else the legal default named in
@@ -524,6 +524,27 @@
     var car = steps && routePts ? carOnRoute(lat, lon) : null, n = car && stepAlong(steps[stepIdx]), p = car && stepIdx > 1 ? stepAlong(steps[stepIdx - 1]) : null;
     return !!car && car.off <= 20 && n != null && n - car.along > 400 && (p == null || car.along - p > 400);
   }
+  function freewayHere(ways, lat, lon, moving) {   // v131: a freeway, a trunk road or a road with its own 100 or more (not a ramp) within 30 m, running the car's way
+    var p = { lat: lat, lon: lon };
+    return ways.some(function (w) {
+      if (/_link$/.test(w.tags.highway) || !(/^(motorway|trunk)$/.test(w.tags.highway) || wayLimit(w.tags, null) >= 100) || !nearBB(w, lat, lon, 35)) return false;
+      for (var i = 0; i < w.geometry.length - 1; i++) {
+        if (distToSegM(p, w.geometry[i], w.geometry[i + 1]) > 30) continue;
+        var b = gBrg(w.geometry[i], w.geometry[i + 1]);
+        if (!moving || Math.min(angDiff(b, heading), angDiff(b + 180, heading)) <= 50) return true;
+      }
+      return false;
+    });
+  }
+  function routeStaysOn(name, link, ways, lat, lon) {   // v131: the next 70 m of the route lie on the road called name, not on the slip road
+    var car = steps && routePts ? carOnRoute(lat, lon) : null;
+    if (!car || car.off > 8) return false;
+    var main = ways.filter(function (w) { return (w.tags.name || w.tags.ref) === name && !/_link$/.test(w.tags.highway) && nearBB(w, lat, lon, 120); });
+    return [0, 35, 70].every(function (o) {
+      var q = pointAlong(car.along + o), d = Math.min.apply(null, main.map(function (w) { return wayDistM(w, q.lat, q.lng); }));
+      return d <= 10 && d < wayDistM(link, q.lat, q.lng);
+    });
+  }
   function pickLimit(lat, lon, moving) {
     limHeldNow = false;
     var sinceT = limitLastT ? Date.now() - limitLastT : 0; limitLastT = Date.now();
@@ -554,7 +575,7 @@
     if (ov == null) ov = nameLimit(best.tags.name, best.tags.highway, lat, lon);   // v79h: roads whose OSM pieces carry a wrong number (Settlers Way is 120 all along)
     var val = ov != null ? ov : wayLimit(best.tags, moving ? angDiff(bestB, heading) < 90 : null);
     var hw = best.tags.highway || '?';
-    if (!/_link$/.test(hw)) linkMs = 0;                      // v124: off the ramp; here, before any return
+    if (!/_link$/.test(hw)) { linkMs = 0; rampOff = false; }   // v124: off the ramp; here, before any return
     limSrc = ov != null ? (lsGet(LIMOV_KEY, {})[best.id] != null ? 'your saved number for this road' : 'name list') : 'OSM maxspeed ' + (best.tags.maxspeed || best.tags['maxspeed:forward'] || best.tags['maxspeed:backward'] || '?') + ' on ' + hw;   // v116
     if (val === undefined) return;                           // one-way-only limits and we are not moving: keep the sign
     var bare = val == null && !!curWay && roadName !== curWay.name;   // v122: another road, and OSM has no number for it
@@ -571,6 +592,12 @@
         var hv = heldGuess(roadName, val, lat, lon);   // v110
         if (hv !== val) { val = hv; limHeldNow = true; limSrc += ', held at the last number seen on this road'; }
       }
+      // v131 (30 and 31 Dec 07:13, 45 s of 120 after a freeway exit): TomTom gives the freeway's number for its ramps. Away from the freeway that is
+      // not the ramp's limit: "?" until the next road. Latched, a ramp can run beside the freeway again (loops).
+      if (val != null && val >= 100 && /_link$/.test(hw)) {
+        if (!rampOff && !freewayHere(ways, lat, lon, moving)) { rampOff = true; dlog('ramp: ' + val + ' not used, shows ? until the next road [' + limSrc + '] (id ' + best.id + ')'); }
+        if (rampOff) { val = null; guess = false; limHeldNow = false; }
+      }
     }
     if (!guess) noteRealLimit(roadName, val, lat, lon);   // v110
     if (/_link$/.test(hw) && val === currentLimit && val >= 100 && (!curWay || curWay.id !== best.id)) dlog('ramp under the car keeps ' + val + ' [' + limSrc + '] (id ' + best.id + ')');   // v130, log only (30 Dec 07:15: 120 for 44 s after an exit)
@@ -584,6 +611,8 @@
     // answer for the same street goes on with it. Once the old road is left, everything is as before.
     // v124 (29 Dec morning log, freeway with 120): a ramp with its own 60 beside the car for over 6 s was shown and spoken. While the freeway
     // is still under the car and the route has no turn near, a slip road is not the car's road, for 10 s of driving at most (then the normal waits decide: he may be on it).
+    // v131: when the route itself goes on along the road the sign reads from, a slip road beside it is not his road, however long it runs there
+    if (/_link$/.test(hw) && ov == null && still && roadName !== curWay.name && routeStaysOn(curWay.name, best, ways, lat, lon)) { limitPend = undefined; limitPendN = 0; return; }
     if (/_link$/.test(hw) && ov == null && still && linkMs < 10000 && roadName !== curWay.name && noTurnNear(lat, lon)) { if (moving) linkMs += Math.min(sinceT, 2000); limitPend = undefined; limitPendN = 0; return; }
     var side = bare && still;
     if (side && !moving) { if (limitPendN > 0) limitPendAt += sinceT; return; }
@@ -1913,7 +1942,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v130', YB_WEB_SEQ = 97;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v131', YB_WEB_SEQ = 98;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     // v125 (29 Dec, "it doesn't allow me to"): only the words beside a switch could be tapped; now the switch too, in every row
     document.querySelectorAll('.settings .srow > .sw').forEach(function (sw) { sw.addEventListener('click', function () { var k = this.parentNode.querySelector('button'); if (k) k.click(); }); });
@@ -3685,7 +3714,7 @@
       if (!o || !o.text || !o.end || o.end <= String(st.end || '')) o = mailNew();      // the waiting mail word for word, or the new lines
       if (!o) return;
       mailGive(o, steps || routing || Date.now() - goWaitAt < 3000 ? 600000 : !mailArrived && Date.now() - lastDroveT < MAIL_IDLE_MS ? MAIL_IDLE_MS : 60000);
-    } catch (e) { dlog('log mail: no copy for the phone (' + String(e && e.message).slice(0, 40) + ')'); }
+    } catch (e) { dlog('log mail: no copy for the phone (' + String(e && e.message).slice(0, 200) + ')'); }
   }
   function mailGive(o, ms) { window.YBStore.mailKeep(JSON.stringify({ code: mailCode(), from: o.from, end: o.end, when: o.when, text: o.text }), o.end, o.when, ms); }
   function mailDropped(end) { try { if (mailNative()) window.YBStore.mailDone(end); } catch (e) {} }
@@ -4096,6 +4125,7 @@
     skipTurnsBehind(lat, lon);
     if (stepIdx !== was) dlog('turns behind the car skipped: ' + (stepIdx - was) + ', next ' + stepWords(steps[stepIdx]));
   }
+  var standStart = false;   // v131: a new route was set while the car stood, and it has not moved yet
   function navUpdate(lat, lon) {
     if (!steps || stepIdx >= steps.length) return;
     if (lastAccM > WEAK_ACC_M) { wasWeak = true; navRender(roadLeft(steps[stepIdx], lat, lon, distM(lat, lon, steps[stepIdx].lat, steps[stepIdx].lon))); return; }
@@ -4156,6 +4186,8 @@
     // v117 (24 Dec, five freeway turns: "In 350 metres, take ex-" cut by "In 200 metres" 5 to 7 s later): the first call and "now" come
     // earlier at speed (18 s and 5 s before the turn), and the middle call only when there is time to finish both calls around it
     var v = (lastKmh || 0) / 3.6, nearAt = Math.max(100, Math.min(170, v * 5)), farAt = Math.max(350, Math.min(650, v * 18));
+    if (standStart && ((lastKmh || 0) >= 5 || !routeStartPt || distM(lat, lon, routeStartPt.lat, routeStartPt.lng) > 15)) standStart = false;   // or 15 m from where he stood: creeping, or a phone that gives no speed (Odin)
+    if (d < nearAt && standStart) return;   // v131 (31 Dec 17:58): "Turn right now" was said a minute before he drove off, and not again. It comes when the car rolls.
     if (d < nearAt && !said.near) {
       said.near = said.far = said.mid = said.long = true;
       sayStep(st, 'near', phrase + ' now');
@@ -4405,7 +4437,8 @@
     w.gen = routeGen; w.along = on ? car.along : null;
   }
   function wayLeft(acc) {                // the driver took another road than the route
-    if (routeOpts[routeSel] && routeOpts[routeSel].usual && acc <= 25) waysPaused = true;      // left the usual road too (closed, jam): do not lead back to it on this leg
+    var ur = routeOpts[routeSel], leg = routeViaS.filter(function (s) { return s.done; }).length;
+    if (ur && ur.usual && (!ur.usualLegs || ur.usualLegs[leg]) && acc <= 25) waysPaused = true;   // v131: only when this leg itself was on the usual road (31 Dec 12:30: the leg to the pickup was, the leg home was not); left the usual road too (closed, jam): do not lead back to it on this leg
     if (wayRec && wayRec.pts.length && acc <= 25 && lastKmh != null && lastKmh >= 10) wayRec.dev.push(wayRec.len);
   }
   function wayDone(lat, lon) {           // a pickup or the destination was reached
@@ -4515,7 +4548,7 @@
       var u = joinLegs(rs), more = u.duration - fast.duration, max = Math.min(300, 60 + fast.duration * 0.25);
       if (!(u.duration > 0) || !(u.distance > 0)) throw new Error('empty answer');
       dlog('usual roads: ' + Math.round(more) + ' s against the suggested route (' + Math.round(max) + ' s allowed), ' + (more <= max ? 'used' : 'not used') + ', asked in ' + (Date.now() - t0) + ' ms');
-      if (more <= max) { u.usual = true; return u; }
+      if (more <= max) { u.usual = true; u.usualLegs = plans.map(Boolean); return u; }
       fast.usualSlow = Math.round(more / 60);
       return fast;
     }).catch(function (e) {
@@ -4733,6 +4766,7 @@
       lastSwitchAt = 0;
       checkFails = 0; checkWaitUntil = 0;
       unarmedReroutes = 0; rerouteHoldUntil = 0;
+      standStart = lastKmh == null || lastKmh < 5; passBy = null;   // v131
     }
     routeOpts = routes;
     routeSel = 0;
@@ -4746,7 +4780,7 @@
     renderRoutes();
     applyRoute(mode !== 'new');
     saveTrip(true);   // v117
-    try { var r0 = routes[0] || {}; dlog('route set (' + mode + '): ' + (r0.distance ? (r0.distance / 1000).toFixed(1) + ' km, ' : '') + (r0.duration ? Math.round(r0.duration / 60) + ' min, ' : '') + (steps ? steps.length - 1 : 0) + ' steps, first ' + stepWords(steps && steps[1]) + ', ' + routes.length + ' route' + (routes.length === 1 ? '' : 's') + ' offered, car GPS +-' + Math.round(routeAskedAcc || 0) + ' m, ' + (lastKmh != null ? Math.round(lastKmh) : '?') + ' km/h'); } catch (e) {}   // v116
+    try { var r0 = routes[0] || {}; dlog('route set (' + mode + '): ' + (r0.distance ? (r0.distance / 1000).toFixed(1) + ' km, ' : '') + (r0.duration ? Math.round(r0.duration / 60) + ' min, ' : '') + (steps ? steps.length - 1 : 0) + ' steps, first ' + stepWords(steps && steps[1]) + ', ' + routes.length + ' route' + (routes.length === 1 ? '' : 's') + ' offered, car GPS +-' + Math.round(routeAskedAcc || 0) + ' m, ' + (lastKmh != null ? Math.round(lastKmh) : '?') + ' km/h, pickups ' + routeViaS.length + ', ' + (ra && ra.lat != null ? (distM(ra.lat, ra.lng != null ? ra.lng : ra.lon, b.lat, b.lng) / 1000).toFixed(1) + ' km in a straight line' : '') + (switched ? '' : ', answer in ' + (answerMs / 1000).toFixed(1) + ' s')); } catch (e) {}   // v116, v131 (31 Dec 17:34: 10.3 km for a place 1.5 km away, no way to see why)
     if (mode !== 'new' && lastLatLng) {    // the car has moved on while we asked: skip turns already behind it
       updateProgress(lastLatLng.lat, lastLatLng.lng);
       skipTurnsBehind(lastLatLng.lat, lastLatLng.lng);
@@ -4791,15 +4825,18 @@
     var ctl = new AbortController();
     routeCtl = ctl;
     if (!isReroute) setStatus('Finding route…');
-    var hdg = isReroute ? headingNow() : null;
-    var lead = isReroute && hdg != null ? leadIn(a, hdg, via[0] || b) : null;
-    (lead ? fetchBest(lead.at, b, ctl.signal, via, isReroute, lead.hdg).then(function (got) { return addLead(got, lead) || fetchBest(a, b, ctl.signal, via, isReroute, hdg); })
+    // v131 (31 Dec 17:37, a new route picked at 35 km/h): asked without his direction and from the car itself, it began with "Make a U-turn now"
+    // and was replaced 7 s later. A new route from a driving car is asked like a reroute.
+    var hdg = isReroute || routeFromGps ? headingNow() : null, askedAt = Date.now();
+    var lead = hdg != null ? leadIn(a, hdg, via[0] || b) : null;
+    (lead ? fetchBest(lead.at, b, ctl.signal, via, isReroute, lead.hdg).then(function (got) { return addLead(got, lead, isReroute) || fetchBest(a, b, ctl.signal, via, isReroute, hdg); })
           : fetchBest(a, b, ctl.signal, via, isReroute, hdg))
       .then(function (got) {
         var routes = got.rs;
         if (ctl.signal.aborted) { ybd('route answer dropped (cancelled)'); return; }
         failSaid = false;
         ybd('route answer in, applying');
+        answerMs = Date.now() - askedAt;
         if (got.b !== b && toPt === b) { if (passedTo === toPt) passedTo = got.b; toPt = got.b; b = got.b; }   // v128: another entrance is quicker
         showRoutes(routes, a, b, isReroute ? 'reroute' : 'new', 0, viaS);
         ybd('route applied');
@@ -4823,11 +4860,24 @@
   // call after it was already said. A reroute is now asked from the place on his own road where he will be in about 3.5 s (35 to 60 m on).
   // Only when that road is known to go on under the same name; else from the car, as before.
   var LEAD_S = 3.5, LEAD_MIN_M = 35, LEAD_MAX_M = 60;
+  // v131 (30 and 31 Dec, the same street on every drive): each new route wanted the next side street, he drove past three of them, "Turn left now"
+  // every time. passBy counts the reroutes in a row on the same street in the same direction; from the third on each asks LEAD_PASS_M further on.
+  var LEAD_PASS_M = 80, LEAD_PASS_MAX = 2, passBy = null, answerMs = 0;   // passBy = {n, street, hdg, at}, n = reroutes in a row before this one
+  function notePassBy() {
+    var h = headingNow(), now = Date.now(), p = passBy;
+    var same = p && h != null && streetShown && p.street === streetShown && now - p.at < 60000 && angDiff(p.hdg, h) <= 40;
+    passBy = h == null || !streetShown ? null : { n: same ? p.n + 1 : 0, street: streetShown, hdg: h, at: now };
+  }
   function leadIn(a, hdg, next) {
+    var n = passBy && Date.now() - passBy.at < 3000 ? Math.max(0, Math.min(passBy.n - 1, LEAD_PASS_MAX)) : 0, l = null;
+    for (; n >= 0 && !l; n--) { l = leadIn0(a, hdg, next, n * LEAD_PASS_M); if (l) l.n = n; }   // his road ends sooner: less far ahead
+    return l;
+  }
+  function leadIn0(a, hdg, next, more) {
     var v = (lastKmh || 0) / 3.6;
-    if (v < 5 || lastAccM > OTHER_ACC_M || distM(a.lat, a.lng, next.lat, next.lng) < 250) return null;
+    if (v < 5 || lastAccM > OTHER_ACC_M || distM(a.lat, a.lng, next.lat, next.lng) < 250 + more) return null;
     var ways = roadsHere(a.lat, a.lng) || [].concat.apply(limitCache ? limitCache.ways : [], corridors.slice(0, 1).map(function (c) { return c.ways; }));   // just off the old route neither list counts as fresh, but his own road is still in them (Odin)
-    var p = { lat: a.lat, lon: a.lng }, m = Math.max(LEAD_MIN_M, Math.min(LEAD_MAX_M, v * LEAD_S));
+    var p = { lat: a.lat, lon: a.lng }, m = Math.max(LEAD_MIN_M, Math.min(LEAD_MAX_M, v * LEAD_S)) + more;
     var w = null, bd = OTHER_WAY_M, seg = 0, fwd = true;
     ways.forEach(function (x) {
       if (!nearBB(x, a.lat, a.lng, OTHER_WAY_M)) return;
@@ -4871,15 +4921,16 @@
   }
   function gBrg(g0, g1) { return (bearing({ lat: g0.lat, lng: g0.lon }, { lat: g1.lat, lng: g1.lon }) + 360) % 360; }
   // the road up to that place is put in front of the answer, so the line starts at the car. null = the answer starts somewhere else: not used
-  function addLead(got, lead) {
-    if (got.rs.some(function (rt) { var c = rt.geometry.coordinates[0]; return !c || distM(c[1], c[0], lead.at.lat, lead.at.lng) > 20; })) { dlog('reroute asked ' + Math.round(lead.m) + ' m ahead: the answer starts elsewhere, asked again from the car'); return null; }
+  function addLead(got, lead, isReroute) {
+    var what = isReroute ? 'reroute' : 'new route';
+    if (got.rs.some(function (rt) { var c = rt.geometry.coordinates[0]; return !c || distM(c[1], c[0], lead.at.lat, lead.at.lng) > 20; })) { dlog(what + ' asked ' + Math.round(lead.m) + ' m ahead: the answer starts elsewhere, asked again from the car'); return null; }
     var head = lead.pts.slice(0, -1).map(function (p) { return [p.lon, p.lat]; }), k = head.length;
     got.rs.forEach(function (rt) {
       rt.geometry.coordinates = head.concat(rt.geometry.coordinates);
       (rt.tsec || []).forEach(function (x) { x.s += k; x.e += k; });
       rt.distance += lead.m; rt.duration += lead.m / lead.v;
     });
-    dlog('reroute asked ' + Math.round(lead.m) + ' m ahead on his own road');
+    dlog(what + ' asked ' + Math.round(lead.m) + ' m ahead on his own road' + (lead.n ? ', ' + passBy.n + ' turns passed by' : ''));
     return got;
   }
 
@@ -5562,6 +5613,7 @@
            // v116: the full story
            ' | ' + tripBits(lat, lon, min) + ', heading ' + Math.round(heading) + ', route heading ' + routeHead(lat, lon) + ', joined route ' + (joinedRoute ? 'yes' : 'no') + ', route asked ' + (routeAskedAt0 ? Math.round((now - routeAskedAt0) / 1000) + ' s ago' : '?') + ' at GPS +-' + Math.round(routeAskedAcc || 0) + ' m, offSince ' + (offSince ? Math.round((now - offSince) / 1000) + ' s' : '0') + ', turnN ' + turnN + ', otherRun ' + (otherRun ? otherRun.n : 0));
       fastSince = 0; awayRun = null; wrongRun = null; turnN = 0; otherRun = null;
+      notePassBy();   // v131
       setStatus('Rerouting…');
       drawRoute(L.latLng(lat, lon), toPt, true);
     }
