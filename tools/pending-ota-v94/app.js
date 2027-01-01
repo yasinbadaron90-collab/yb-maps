@@ -545,6 +545,38 @@
       return d <= 10 && d < wayDistM(link, q.lat, q.lng);
     });
   }
+  var onLinkSeen = null;
+  // v132 (1 Jan 11:58 and 17:50, "?" for 22 to 63 s on the freeway): does the route go from this link on to a freeway, with no normal road between?
+  function linkToFreeway(lat, lon) {
+    var car = steps && routePts ? carOnRoute(lat, lon) : null;
+    if (!car || car.off > 15) return false;
+    var total = routeCum[routeCum.length - 1], onLink = 0;
+    for (var o = 0; o <= LINK_LOOK_M && car.along + o <= total; o += 25) {
+      var along = false, q = pointAlong(car.along + o), ways = roadsHere(q.lat, q.lng), fw = Infinity, ln = Infinity, other = Infinity;
+      if (!ways) return false;
+      ways.forEach(function (w) {
+        if (!nearBB(w, q.lat, q.lng, 20)) return;
+        var d = wayDistM(w, q.lat, q.lng), h = w.tags.highway;
+        if (d <= 8 && h !== 'motorway' && !/_link$/.test(h)) {   // a normal road ALONG the route (a bridge crosses it)
+          var q2 = pointAlong(Math.min(total, car.along + o + 10)), rb = bearing(q, q2), pq = { lat: q.lat, lon: q.lng };
+          for (var i = 0; i < w.geometry.length - 1; i++) if (distToSegM(pq, w.geometry[i], w.geometry[i + 1]) <= 8) { var wb = gBrg(w.geometry[i], w.geometry[i + 1]); if (Math.min(angDiff(wb, rb), angDiff(wb + 180, rb)) <= 25) along = true; }
+        }
+        if (/_link$/.test(h)) ln = Math.min(ln, d); else if (h === 'motorway') fw = Math.min(fw, d); else other = Math.min(other, d);
+      });
+      if (ways.some(function (w) {   // a normal road that shares a point with the ramp here = a junction on the level (a bridge shares none)
+        if (w.tags.highway === 'motorway' || /_link$/.test(w.tags.highway) || !nearBB(w, q.lat, q.lng, 20)) return false;
+        return w.geometry.some(function (g) {
+          return distM(q.lat, q.lng, g.lat, g.lon) <= 15 && ways.some(function (l) { return /_link$/.test(l.tags.highway) && l.geometry.some(function (h) { return distM(g.lat, g.lon, h.lat, h.lon) < 1; }); });
+        });
+      })) return false;
+      if (along) return false;
+      if (ln <= 15) { onLink += 25; continue; }          // still on the link (a road crossing over or under it does not count)
+      if (other <= 8) return false;                      // a normal road: an exit
+      return fw <= 15 && onLink >= 50;
+    }
+    return false;
+  }
+  var LINK_LOOK_M = 2500;
   function pickLimit(lat, lon, moving) {
     limHeldNow = false;
     var sinceT = limitLastT ? Date.now() - limitLastT : 0; limitLastT = Date.now();
@@ -566,7 +598,7 @@
       }
     });
     if (!best) { curWay = null; return; }    // no road close by (GPS drift): keep what is showing, but flag/fix nothing
-    var cand = { id: best.id, name: best.tags.name || best.tags.ref || 'this road' };
+    var cand = { id: best.id, name: best.tags.name || best.tags.ref || 'this road', link: /_link$/.test(best.tags.highway || '') };
     if (best.tags.name || best.tags.ref) showStreet(best.tags.name || best.tags.ref);   // an unnamed road changes nothing
     var guess = false;
     limHeldNow = false;
@@ -582,7 +614,7 @@
     if (val == null) {                                       // OSM has no limit here: ask TomTom (once per road stretch)
       val = ttFallback(lat, lon, moving, best.id); limSrc = 'OSM has none on ' + hw + ', TomTom ' + (val === undefined ? 'pending' : val == null ? 'has none' : 'says ' + val);   // v116
       if (val === undefined) {                               // answer pending
-        if (curWay && curWay.id === best.id) { if (limitPendSide) { limitPend = undefined; limitPendN = 0; } return; }         // same road as the sign: keep it
+        if (curWay && (curWay.id === best.id || (/_link$/.test(hw) && currentLimit != null && (currentLimit < 100 ? !limitGuess && curWay.link : !rampOff && linkToFreeway(lat, lon))))) { if (limitPendSide) { limitPend = undefined; limitPendN = 0; } return; }         // same road as the sign: keep it
         val = null;                                          // a different road: show "?", never the old road's number
       } else if (val == null) {
         // v112 (24 Dec 12:25, Robert Sobukwe Road): the next piece of the same named road showed a guess of 60 for 5 s while the TomTom
@@ -595,7 +627,12 @@
       // v131 (30 and 31 Dec 07:13, 45 s of 120 after a freeway exit): TomTom gives the freeway's number for its ramps. Away from the freeway that is
       // not the ramp's limit: "?" until the next road. Latched, a ramp can run beside the freeway again (loops).
       if (val != null && val >= 100 && /_link$/.test(hw)) {
-        if (!rampOff && !freewayHere(ways, lat, lon, moving)) { rampOff = true; dlog('ramp: ' + val + ' not used, shows ? until the next road [' + limSrc + '] (id ' + best.id + ')'); }
+        if (!rampOff && !freewayHere(ways, lat, lon, moving)) {
+          if (currentLimit != null && (currentLimit < 100 ? !limitGuess && !!curWay && curWay.link : linkToFreeway(lat, lon))) {   // v132: keep the sign as it is
+            if (onLinkSeen !== best.id) { onLinkSeen = best.id; dlog('ramp: ' + val + ' not used, sign stays ' + currentLimit + (currentLimit < 100 ? ' (the ramp\'s own number)' : ' (the route goes on to a freeway)') + ' (id ' + best.id + ')'); }
+            limitPend = undefined; limitPendN = 0; return;
+          }
+          rampOff = true; dlog('ramp: ' + val + ' not used, shows ? until the next road [' + limSrc + '] (id ' + best.id + ')'); }
         if (rampOff) { val = null; guess = false; limHeldNow = false; }
       }
     }
@@ -1942,7 +1979,7 @@
     return { ok: ok, skipped: skipped };
   }
 
-  var YB_WEB_VER = 'v131', YB_WEB_SEQ = 98;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
+  var YB_WEB_VER = 'v132', YB_WEB_SEQ = 99;   // Android app (v21): web files version, shown in Settings and compared with the update on offer
   function otaWire() {   // Android app (v21)
     // v125 (29 Dec, "it doesn't allow me to"): only the words beside a switch could be tapped; now the switch too, in every row
     document.querySelectorAll('.settings .srow > .sw').forEach(function (sw) { sw.addEventListener('click', function () { var k = this.parentNode.querySelector('button'); if (k) k.click(); }); });
@@ -5323,7 +5360,14 @@
     }
     var pv = steps && stepIdx > 0 ? steps[stepIdx - 1] : null;
     if (pv && pv.type === 'fork') { var pal = stAl(pv); if (pal != null && car.along - pal > -5 && car.along - pal < OTHER_FORK_BEHIND_M) held = held || 'just past a fork: ' + stepWords(pv) + ' ' + Math.round(car.along - pal) + ' m ago'; }
-    if (car.off <= OTHER_OFF_M) return false;   // within 10 m of the route line: on its road (the other carriageway or a split way is not "another road")
+    // within 10 m of the route line: on its road (the other carriageway or a split way is not "another road")
+    if (car.off <= OTHER_OFF_M) return false;
+    // v132 (1 Jan 11:40, on the freeway with GPS +-10 m, 13 m from the line: two needless reroutes): where the route runs on a freeway, a weak
+    // fix widens that to its accuracy + 5 m (17 m at most, the rule is off above 12). In town nothing changes: parallel streets are close there.
+    if (car.off <= c.accuracy + 5) {
+      var on = pointAlong(car.along);
+      if (ways.some(function (w) { return w.tags.highway === 'motorway' && nearBB(w, on.lat, on.lng, 20) && wayDistM(w, on.lat, on.lng) <= 12; })) return false;
+    }
     var total = routeCum[routeCum.length - 1], hit = 0, n = 0;
     [-15, -5, 5, 15, 25, 35].forEach(function (o) {
       var m = car.along + o;

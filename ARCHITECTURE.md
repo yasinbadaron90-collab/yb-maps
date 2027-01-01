@@ -488,3 +488,14 @@ Logging only, no behaviour change. New lines (never coordinates): `trip:` every 
 - Test: `tools/drive-sim/ahead.py`.
 - Known too: when the GPS wanders more than 15 m while he is still parked, "now" is said early and not repeated.
 - Odin: PASS after one FIX round, simulator only. NOT tried on a phone, with the screen off, with real TomTom, offline with a lead, on divided or one-way roads with the longer lead, or with the 3D map; app speed not measured. Last good commit before it on `android-ota`: 0f93d8e (v130).
+
+## v132: weak GPS beside the freeway, and "?" on freeway links (Android OTA tree only, OTA seq 99, 1 Jan 2027, from the 1 Jan drive logs)
+- Needless reroutes (1 Jan 11:40, two in 6 s): on the freeway, GPS +-10 m, the car sat 13 m from the route line with another road under it. Where the route runs on an OSM `motorway` (within 12 m), a car no further from the line than its GPS accuracy + 5 m (17 m at most) is now on the route's road. In town nothing changed. Cost: on a freeway, with GPS 8 to 12 m, a road that splits off and runs 12 to 15 m beside it may never be caught; 15 to 22 m takes 1 to 2 s longer.
+- "?" for 22 to 63 s on the sign on freeway-to-freeway links (1 Jan 11:58 and 17:50): the v131 ramp rule refused the 120. `linkToFreeway` now walks up to 2.5 km of the route; if it leaves the link straight onto a motorway (no normal road along it, no junction on the level) the sign stays. This replaces v131's "?" between two freeways.
+- "?" for a few seconds after a ramp had shown its own lower number (1 Jan 12:01 and 18:00): that number stays.
+- Both also hold while TomTom's answer is still on the way.
+- Also: from a road signed 100 or 120 onto an on-ramp towards a freeway, the number now stays.
+- Known: one bad fix more than 15 m off a freeway link still gives "?" until the next road (as v131).
+- Seen, not changed: at a corner on 1 Jan 11:36 the sign said 100, 60, 100 in 42 s; 100 is the map's own number for that piece.
+- Test: `tools/drive-sim/links.py`. `ways.py` and `mail.py` need case names or they run nothing.
+- Odin: PASS after two FIX rounds, simulator only. NOT tried on a phone, with the screen off, with real TomTom, offline or on the 3D map. Last good commit before it on `android-ota`: bc81031 (v131).
