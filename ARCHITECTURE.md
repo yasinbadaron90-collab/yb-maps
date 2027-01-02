@@ -499,3 +499,5 @@ Logging only, no behaviour change. New lines (never coordinates): `trip:` every 
 - Seen, not changed: at a corner on 1 Jan 11:36 the sign said 100, 60, 100 in 42 s; 100 is the map's own number for that piece.
 - Test: `tools/drive-sim/links.py`. `ways.py` and `mail.py` need case names or they run nothing.
 - Odin: PASS after two FIX rounds, simulator only. NOT tried on a phone, with the screen off, with real TomTom, offline or on the 3D map. Last good commit before it on `android-ota`: bc81031 (v131).
+
+- 2 Jan 2027: drive-sim mail.py and ways.py run all cases when none are named (before: ran nothing). Test tools only, no app change.

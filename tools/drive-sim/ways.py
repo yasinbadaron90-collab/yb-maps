@@ -91,4 +91,4 @@ def cams(pw):
         print('  %-28s'%nm,'called' if any('camera' in r['text'] for r in s.said()) else 'silent','| my road',s.ev('curWay&&curWay.name'),s.errs); s.close()
 if __name__=='__main__':
     with sync_playwright() as pw:
-        for f in [globals()[x] for x in sys.argv[2:]]: print('==',f.__name__,flush=True); f(pw)
+        for f in [globals()[x] for x in sys.argv[2:] or ('learn','origins','once','refuse','refuse2','refuse3','stops','paused','cams')]: print('==',f.__name__,flush=True); f(pw)

@@ -46,4 +46,4 @@ def ui(pw):
     s.ev('showSettings()'); s.ev('showSettings()'); s.tick(1); p.locator('#mailtoggle').click(); p.click('#mailoff'); print('  ',msg(),s.ev('mailCode()')=='',s.errs); s.close()
 if __name__=='__main__':
     with sync_playwright() as pw:
-        for f in [globals()[x] for x in sys.argv[2:]]: print('==',f.__name__,flush=True); f(pw)
+        for f in [globals()[x] for x in sys.argv[2:] or ('trip','off','fail','ui')]: print('==',f.__name__,flush=True); f(pw)
